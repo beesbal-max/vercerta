@@ -1,6 +1,5 @@
 import { createRoot } from "react-dom/client";
 import App from "./App";
 
-const container = document.getElementById("root") as HTMLDivElement;
-const root = createRoot(container);
-root.render(<App />);
+const root = document.getElementById("root") ?? document.body.appendChild(document.createElement("div"));
+createRoot(root).render(<App />);

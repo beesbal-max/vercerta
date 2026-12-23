@@ -1,40 +1,86 @@
-import { useState, useEffect } from "react";
-import { checkHealth } from "./api";
+import { useEffect, useState } from "react";
+import { call } from "./api";
 
-function App() {
-  const [healthy, setHealthy] = useState<boolean | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+type User = { username: string; csrf: string };
+type Entry = { ts: number; event: string; ip: string };
+
+export function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [entries, setEntries] = useState<Entry[]>([]);
+  const [form, setForm] = useState({ username: "", password: "" });
+  const [message, setMessage] = useState("");
 
   useEffect(() => {
-    async function fetchHealth() {
-      try {
-        const result = await checkHealth();
-        setHealthy(result.status === "ok");
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Unknown error");
-        setHealthy(false);
-      } finally {
-        setLoading(false);
-      }
-    }
-
-    fetchHealth();
+    call("me").then(setUser).catch(() => {});
   }, []);
 
-  if (loading) {
-    return <p>Loading health check...</p>;
-  }
+  useEffect(() => {
+    if (user) call("audit").then((d) => setEntries(d.entries)).catch((e) => setMessage(e.message));
+  }, [user]);
 
-  if (error) {
-    return <p style={{ color: "red" }}>{error}</p>;
-  }
+  const login = async () => {
+    setMessage("");
+    try {
+      setUser(await call("login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(form),
+      }));
+      setForm({ username: "", password: "" });
+    } catch (e) {
+      setMessage((e as Error).message);
+    }
+  };
 
-  if (healthy) {
-    return <p style={{ color: "green" }}>✓ Server is healthy</p>;
-  }
+  const logout = async () => {
+    try {
+      await call("logout", { method: "POST", headers: { "x-csrf-token": user!.csrf } });
+      setUser(null);
+      setEntries([]);
+    } catch (e) {
+      setMessage((e as Error).message);
+    }
+  };
 
-  return <p style={{ color: "red" }}>✗ Server is unhealthy</p>;
+  const field = (name: keyof typeof form, label: string, type = "text") => (
+    <p>
+      <label>
+        {label}
+        <br />
+        <input
+          type={type}
+          value={form[name]}
+          onChange={(e) => setForm({ ...form, [name]: e.target.value })}
+          onKeyDown={(e) => e.key === "Enter" && login()}
+        />
+      </label>
+    </p>
+  );
+
+  return (
+    <main style={{ maxWidth: 480, margin: "40px auto", padding: 16, fontFamily: "sans-serif" }}>
+      <h1>Vercerta</h1>
+      {user ? (
+        <>
+          <p>Logged in as {user.username}</p>
+          <button onClick={logout}>Log out</button>
+          <h2>Recent activity</h2>
+          <ul>
+            {entries.map((e, i) => (
+              <li key={i}>{new Date(e.ts * 1000).toLocaleString()}: {e.event} ({e.ip})</li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <>
+          {field("username", "Username")}
+          {field("password", "Password", "password")}
+          <button onClick={login}>Log in</button>
+        </>
+      )}
+      {message && <p role="alert">{message}</p>}
+    </main>
+  );
 }
 
 export default App;

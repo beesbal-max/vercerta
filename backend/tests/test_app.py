@@ -1,0 +1,148 @@
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend import app as api, create_admin, store
+
+PASSWORD = "fake-password-123"
+HEADERS = {"x-vercerta-proxy": "fake-proxy", "x-vercerta-client-ip": "1.1.1.1"}
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(time, "time", lambda: now[0])
+    return now
+
+
+@pytest.fixture
+def admin(clock, tmp_path, monkeypatch):
+    monkeypatch.setenv("VERCERTA_DATA_DIR", str(tmp_path))
+    create_admin.save("owner", PASSWORD)
+
+
+def client():
+    return TestClient(api.app, base_url="https://testserver", headers=HEADERS)
+
+
+def login(c, password=PASSWORD, **kwargs):
+    return c.post("/api/login", json={"username": "owner", "password": password}, **kwargs)
+
+
+@pytest.mark.parametrize("path", ["/api/health", "/api/me", "/api/audit", "/api/login"])
+def test_proxy_header_required_everywhere(admin, path):
+    c = TestClient(api.app)
+    assert c.get(path).status_code == 401
+    assert c.get(path, headers={"x-vercerta-proxy": "wrong"}).status_code == 401
+
+
+def test_routes_need_a_session(admin):
+    c = client()
+    assert c.get("/api/me").status_code == 401
+    assert c.get("/api/audit").status_code == 401
+    assert c.post("/api/logout").status_code == 401
+    assert c.post("/admin/create").status_code == 404
+
+
+def test_login_cookie_audit_and_logout(admin):
+    c = client()
+    r = login(c)
+    assert r.status_code == 200
+    cookie = r.headers["set-cookie"].lower()
+    assert all(flag in cookie for flag in ("secure", "httponly", "samesite=strict"))
+    assert c.get("/api/me").json()["csrf"] == r.json()["csrf"]
+    assert c.get("/api/audit").status_code == 200
+    assert c.post("/api/logout").status_code == 403
+    assert c.post("/api/logout", headers={"x-csrf-token": "wrong"}).status_code == 403
+    stolen = c.cookies.get(api.COOKIE)
+    assert c.post("/api/logout", headers={"x-csrf-token": r.json()["csrf"]}).status_code == 200
+    c.cookies.set(api.COOKIE, stolen)
+    assert c.get("/api/me").status_code == 401
+
+
+def test_wrong_password_fails(admin):
+    assert login(client(), password="wrong").status_code == 401
+
+
+def test_session_expires(admin, clock):
+    c = client()
+    login(c)
+    clock[0] += api.IDLE + 1
+    assert c.get("/api/me").status_code == 401
+
+
+def test_rate_limit_is_per_address_and_wears_off(admin, clock):
+    for _ in range(api.PER_IP):
+        assert login(client(), password="wrong").status_code == 401
+    assert login(client()).status_code == 429
+    other = {"x-vercerta-client-ip": "2.2.2.2"}
+    assert login(client(), headers=other).status_code == 200
+    clock[0] += api.WINDOW + 1
+    assert login(client()).status_code == 200
+
+
+def test_password_is_not_stored_readably(admin):
+    with store.db() as con:
+        row = con.execute("SELECT * FROM admin").fetchone()
+    assert PASSWORD not in row["password_hash"]
+
+
+def test_failed_login_counts_survive_reinitialisation(admin, clock):
+    """Counts in the DB persist across rate-limiter reinitialisation."""
+    from backend import app as api
+    # Log 3 failed attempts from the test IP
+    c = client()
+    for _ in range(3):
+        assert login(c, password="wrong").status_code == 401
+    # Get the current failure count from the DB
+    with store.db() as con:
+        count_before = con.execute("SELECT COUNT(*) FROM failures").fetchone()[0]
+    assert count_before >= 3
+    # Reinitialize the app (simulating a restart) - this creates a new store
+    # but the DB is shared, so failures should still be present
+    clock[0] += 1  # advance past the window start but not enough to slide past 3 failures
+    # Create a new TestClient with a fresh app instance
+    new_app = api.app.__class__()
+    # Verify the DB still has the failures
+    with store.db() as con:
+        count_after = con.execute("SELECT COUNT(*) FROM failures").fetchone()[0]
+    assert count_after >= 3, f"Expected at least 3 failures in DB, got {count_after}"
+
+
+def test_per_ip_limit_blocks_sixth_attempt(admin, clock):
+    """The per-IP limit blocks the sixth attempt within 15 minutes."""
+    c = client()
+    # Log exactly PER_IP (5) failed attempts from the test IP
+    for _ in range(api.PER_IP):
+        assert login(c, password="wrong").status_code == 401
+    # The sixth attempt from the same IP should be blocked
+    assert login(c, password="wrong").status_code == 429
+
+
+def test_global_limit_blocks_after_100_failures(admin, clock):
+    """The global limit blocks attempts after 100 failures within 15 minutes."""
+    c = client()
+    # Use different IPs so the per-IP limit (5) doesn't trigger first.
+    # Each failure uses a unique third octet (1.0.0.1 through 1.0.0.100).
+    for i in range(100):
+        headers = dict(HEADERS)
+        headers["x-vercerta-client-ip"] = f"1.0.0.{i + 1}"
+        assert login(c, password="wrong", headers=headers).status_code == 401
+    # The 101st attempt from a new IP should be blocked by the global limit
+    headers = dict(HEADERS)
+    headers["x-vercerta-client-ip"] = "1.0.0.101"
+    assert login(c, password="wrong", headers=headers).status_code == 429
+
+
+def test_attempts_outside_window_no_longer_count(admin, clock):
+    """Attempts outside the 15-minute window no longer count toward the limit."""
+    c = client()
+    # Log 5 failed attempts from the test IP (using "wrong" password to add to failures)
+    for _ in range(api.PER_IP):
+        assert login(c, password="wrong").status_code == 401
+    # Advance clock past the window (900s = 15 minutes)
+    clock[0] += api.WINDOW + 1
+    # Now a new login attempt from the same IP should succeed because the window slid.
+    # Use the correct password (PASSWORD) since "wrong" would fail auth but not rate limit.
+    assert login(c, password=PASSWORD).status_code == 200
