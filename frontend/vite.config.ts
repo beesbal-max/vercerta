@@ -5,3 +5,4 @@ export default defineConfig({
   plugins: [react()],
   base: "/admin/",
 });// deployment trigger
+/* deployment trigger */
