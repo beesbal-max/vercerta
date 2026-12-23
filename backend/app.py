@@ -1,8 +1,10 @@
 """Vercerta API. Every request needs the proxy header; all but health and login need a session."""
+import base64
 import hashlib
 import hmac
 import secrets
 import time
+from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
@@ -60,6 +62,16 @@ class Login(BaseModel):
     password: str = Field(max_length=200)
 
 
+class SaveSecret(BaseModel):
+    key: str = Field(max_length=100)
+    value: str = Field(max_length=500)
+
+
+class SecretEntry(BaseModel):
+    key: str
+    encrypted_value: str
+
+
 @app.get("/api/health")
 def health():
     return {"status": "ok", "message": "healthy"}
@@ -109,3 +121,22 @@ def audit_log(current: dict = Depends(session)):
     with store.db() as con:
         rows = con.execute("SELECT ts,event,ip FROM audit ORDER BY id DESC LIMIT 100").fetchall()
     return {"entries": [dict(row) for row in rows]}
+
+
+@app.post("/api/secrets")
+def save_secret(body: SaveSecret, current: dict = Depends(session)):
+    encrypted = security.encrypt(body.value)
+    with store.db() as con:
+        # Upsert: delete existing key, then insert new value
+        con.execute("DELETE FROM secrets WHERE key=?", (body.key,))
+        con.execute("INSERT INTO secrets VALUES(?,?)", (body.key, encrypted))
+    store.audit("secret_saved", client_ip(request))
+    return {"status": "saved"}
+
+
+@app.get("/api/secrets")
+def list_secrets(current: dict = Depends(session)):
+    import base64
+    with store.db() as con:
+        rows = con.execute("SELECT key, encrypted_value FROM secrets").fetchall()
+    return {"secrets": [{"key": row["key"], "encrypted_value": base64.b64encode(row["encrypted_value"]).decode()} for row in rows]}

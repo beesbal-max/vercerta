@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, csrf TEXT,
   created REAL, last_seen REAL);
 CREATE TABLE IF NOT EXISTS failures(ip TEXT, ts REAL);
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, ts REAL, event TEXT, ip TEXT);
+CREATE TABLE IF NOT EXISTS secrets(key TEXT PRIMARY KEY, encrypted_value BLOB);
 """
 
 
