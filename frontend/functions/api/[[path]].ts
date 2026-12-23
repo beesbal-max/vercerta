@@ -2,6 +2,9 @@
  * Cloudflare Pages Function that forwards /api/* requests to the backend
  * and adds the x-vercerta-proxy header from the environment.
  *
+ * Forwards ALL backend response headers (including Set-Cookie) so that
+ * login sessions, CSRF tokens, and other cookies are preserved.
+ *
  * @see https://developers.cloudflare.com/pages/functions/
  */
 export const onRequest = async ({ request, env }: any): Promise<Response> => {
@@ -56,19 +59,56 @@ export const onRequest = async ({ request, env }: any): Promise<Response> => {
   try {
     const backendResponse = await fetch(backendUrl.toString(), init);
 
-    // Return the response from the backend
-    const contentType = backendResponse.headers.get("content-type");
-    const responseBody = await backendResponse.clone().text();
-
+    // Build the response headers from the backend response.
+    // We must forward ALL headers, especially Set-Cookie (which can be
+    // multiple values).  Cloudflare's Response constructor accepts an
+    // object where header names map to strings or arrays of strings.
+    const backendHeaders = backendResponse.headers;
     const initResponse: ResponseInit = {
       status: backendResponse.status,
       statusText: backendResponse.statusText,
     };
 
-    if (contentType) {
-      initResponse.headers = { "content-type": contentType };
+    // Forward every header the backend sent.
+    // We iterate over the iterator of [name, value] pairs.
+    for (const [name, value] of backendHeaders.entries()) {
+      // Skip the proxy header we just added, to avoid overwriting.
+      if (name.toLowerCase() === "x-vercerta-proxy") {
+        continue;
+      }
+      // Set-Cookie can come multiple times; join with ", " if array,
+      // otherwise just set the string value.
+      if (name.toLowerCase() === "set-cookie") {
+        if (Array.isArray(value)) {
+          initResponse.headers = {
+            ...initResponse.headers,
+            "Set-Cookie": value.join(", "),
+          };
+        } else if (typeof value === "string") {
+          // If headers already have Set-Cookie, append
+          existing = initResponse.headers["Set-Cookie"] as string | undefined;
+          initResponse.headers = {
+            ...initResponse.headers,
+            "Set-Cookie": existing
+              ? existing + ", " + value
+              : value,
+          };
+        }
+      } else {
+        initResponse.headers = {
+          ...initResponse.headers,
+          [name]: value,
+        };
+      }
     }
 
+    // If Set-Cookie wasn't in the original response, ensure it's not
+    // set blank.
+    if (!initResponse.headers["Set-Cookie"]) {
+      delete initResponse.headers["Set-Cookie"];
+    }
+
+    const responseBody = await backendResponse.clone().text();
     return new Response(responseBody, initResponse);
   } catch (err) {
     // Return 502 on any failure during URL building or fetch
