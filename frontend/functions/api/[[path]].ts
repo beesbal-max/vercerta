@@ -53,20 +53,29 @@ export const onRequest = async (request, env, ctx): Promise<Response> => {
     init.headers.set("content-type", request.headers.get("content-type") || "application/json");
   }
 
-  const backendResponse = await fetch(backendUrl.toString(), init);
+  try {
+    const backendResponse = await fetch(backendUrl.toString(), init);
 
-  // Return the response from the backend
-  const contentType = backendResponse.headers.get("content-type");
-  const responseBody = await backendResponse.clone().text();
+    // Return the response from the backend
+    const contentType = backendResponse.headers.get("content-type");
+    const responseBody = await backendResponse.clone().text();
 
-  const initResponse: ResponseInit = {
-    status: backendResponse.status,
-    statusText: backendResponse.statusText,
-  };
+    const initResponse: ResponseInit = {
+      status: backendResponse.status,
+      statusText: backendResponse.statusText,
+    };
 
-  if (contentType) {
-    initResponse.headers = { "content-type": contentType };
+    if (contentType) {
+      initResponse.headers = { "content-type": contentType };
+    }
+
+    return new Response(responseBody, initResponse);
+  } catch (err) {
+    // Return 502 on any failure during URL building or fetch
+    // Do not include secrets or stack traces
+    return new Response(
+      JSON.stringify({ error: "Backend unreachable" }),
+      { status: 502, headers: { "content-type": "application/json" } }
+    );
   }
-
-  return new Response(responseBody, initResponse);
 };

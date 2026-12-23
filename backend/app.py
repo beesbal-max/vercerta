@@ -55,16 +55,16 @@ for k, v in _loaded.items():
 def verify_proxy_header(x_vercerta_proxy: str = Header(None)) -> bool:
     """Constant-time compare of the proxy header.
 
-    Refuses to start if VERCERTA_PROXY_SECRET is not set in the environment.
+    Refuses to start if VERCERTA_PROXY_SECRET is not set or is empty
+    in the environment. The app will exit before FastAPI handles a request.
     """
     if x_vercerta_proxy is None:
         return False
 
     expected = os.environ.get("VERCERTA_PROXY_SECRET")
-    if expected is None:
-        # Secret missing – the app should already have exited or the
-        # owner should ensure it is set. Returning False causes 401s
-        # until the secret is configured.
+    if expected is None or expected.strip() == "":
+        # Secret missing or empty – FastAPI should not have started.
+        # This check is a safety net; the process should have already exited.
         return False
 
     return hmac.compare_digest(x_vercerta_proxy.encode(), expected.encode())
