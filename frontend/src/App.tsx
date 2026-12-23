@@ -4,6 +4,7 @@ import { call } from "./api";
 type User = { username: string; csrf: string };
 type Entry = { ts: number; event: string; ip: string };
 type SecretKey = "gmailAppPassword" | "aiApiKey";
+type NavItem = { id: string; label: string };
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -15,6 +16,7 @@ export function App() {
     aiApiKey: null,
   });
   const [saving, setSaving] = useState(false);
+  const [nav, setNav] = useState<NavItem>("activity");
 
   useEffect(() => {
     call("me").then(setUser).catch(() => {});
@@ -57,6 +59,7 @@ export function App() {
       setUser(null);
       setEntries([]);
       setSecrets({ gmailAppPassword: null, aiApiKey: null });
+      setNav("activity");
     } catch (e) {
       setMessage((e as Error).message);
     }
@@ -84,7 +87,7 @@ export function App() {
       {secrets[key] === null ? (
         <input
           type="password"
-          value={""}
+          value=""
           onChange={(e) => setSecrets({ ...secrets, [key]: e.target.value })}
           placeholder="Enter secret"
         />
@@ -121,6 +124,12 @@ export function App() {
     setSaving(false);
   };
 
+  const navItems: NavItem[] = [
+    { id: "activity", label: "Activity" },
+    { id: "secrets", label: "Secrets" },
+    { id: "settings", label: "Settings" },
+  ];
+
   return (
     <main style={{ maxWidth: 480, margin: "40px auto", padding: 16, fontFamily: "sans-serif" }}>
       <h1>Vercerta</h1>
@@ -128,64 +137,112 @@ export function App() {
         <>
           <p>Logged in as {user.username}</p>
           <button onClick={logout}>Log out</button>
-          <h2>Recent activity</h2>
-          <ul>
-            {entries.map((e, i) => (
-              <li key={i}>{new Date(e.ts * 1000).toLocaleString()}: {e.event} ({e.ip})</li>
+          <nav style={{ margin: "16px 0", borderBottom: "1px solid #ddd" }}>
+            {navItems.map((item) => (
+              <div
+                key={item.id}
+                style={{
+                  display: "inline-block",
+                  padding: "8px 16px",
+                  cursor: "pointer",
+                  color: nav === item.id ? "#0066cc" : "#333",
+                  textDecoration: "none",
+                  borderRadius: "4px",
+                  background: nav === item.id ? "#e6f7ff" : "transparent",
+                }}
+                onClick={() => setNav(item.id)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => e.key === "Enter" && setNav(item.id)}
+                onFocus={() => setNav(item.id)}
+              >
+                {item.label}
+              </div>
             ))}
-          </ul>
-          <h2>Dashboard secrets</h2>
-          <p style={{ fontSize: 14, color: " #666" }}>
-            Values are encrypted with Fernet. Never stored in plaintext.
-          </p>
-          {secrets.gmailAppPassword !== null ? (
-            <p>
-              Gmail app password: <span style={{ color: "green" }}>{secrets.gmailAppPassword}</span>
-              <button
-                onClick={() => saveSecret("gmailAppPassword", "")}
-                style={{ marginLeft: "8px", background: "none", border: "none" }}
-                title="Clear"
-              >
-                Clear
-              </button>
-            </p>
+          </nav>
+          {nav === "activity" ? (
+            <>
+              <h2>Recent activity</h2>
+              <ul>
+                {entries.map((e, i) => (
+                  <li key={i}>{new Date(e.ts * 1000).toLocaleString()}: {e.event} ({e.ip})</li>
+                ))}
+              </ul>
+            </>
+          ) : nav === "secrets" ? (
+            <>
+              <h2>Dashboard secrets</h2>
+              <p style={{ fontSize: 14, color: " #666" }}>
+                Values are encrypted with Fernet. Never stored in plaintext.
+              </p>
+              {secrets.gmailAppPassword !== null ? (
+                <p>
+                  Gmail app password: <span style={{ color: "green" }}>{secrets.gmailAppPassword}</span>
+                  <button
+                    onClick={() => saveSecret("gmailAppPassword", "")}
+                    style={{ marginLeft: "8px", background: "none", border: "none" }}
+                    title="Clear"
+                  >
+                    Clear
+                  </button>
+                </p>
+              ) : (
+                <p>
+                  Gmail app password: <span style={{ color: "transparent" }}>(not set)</span>
+                  <button
+                    onClick={() => saveSecret("gmailAppPassword", "test-gmail-app-password")}
+                    style={{ marginLeft: "8px" }}
+                    title="Set test"
+                  >
+                    Set test
+                  </button>
+                </p>
+              )}
+              {secrets.aiApiKey !== null ? (
+                <p>
+                  AI API key: <span style={{ color: "green" }}>{secrets.aiApiKey}</span>
+                  <button
+                    onClick={() => saveSecret("aiApiKey", "")}
+                    style={{ marginLeft: "8px", background: "none", border: "none" }}
+                    title="Clear"
+                  >
+                    Clear
+                  </button>
+                </p>
+              ) : (
+                <p>
+                  AI API key: <span style={{ color: "transparent" }}> (not set)</span>
+                  <button
+                    onClick={() => saveSecret("aiApiKey", "test-ai-key")}
+                    style={{ marginLeft: "8px" }}
+                    title="Set test"
+                  >
+                    Set test
+                  </button>
+                </p>
+              )}
+              {saving && <p>Saving secret&hellip;</p>}
+            </>
+          ) : nav === "settings" ? (
+            <>
+              <h2>Settings</h2>
+              <p>
+                The Settings page displays and manages encrypted secrets stored in the
+                backend. Secrets are encrypted at rest using Fernet encryption and are
+                accessible only to the authenticated administrator.
+              </p>
+              <p>
+                Currently configured secrets:<br />
+                <strong>Gmail app password:</strong> {secrets.gmailAppPassword !== null ? secrets.gmailAppPassword : "(not set)"}<br />
+                <strong>AI API key:</strong> {secrets.aiApiKey !== null ? secrets.aiApiKey : "(not set)"}
+              </p>
+              <p>
+                Use the Secret management section above to save or clear encrypted values.
+              </p>
+            </>
           ) : (
-            <p>
-              Gmail app password: <span style={{ color: "transparent" }}>(not set)</span>
-              <button
-                onClick={() =>
-                  saveSecret("gmailAppPassword", "test-gmail-app-password")
-                } style={{ marginLeft: "8px" }}
-                title="Set test"
-              >
-                Set test
-              </button>
-            </p>
+            <p>Select a section above</p>
           )}
-          {secrets.aiApiKey !== null ? (
-            <p>
-              AI API key: <span style={{ color: "green" }}>{secrets.aiApiKey}</span>
-              <button
-                onClick={() => saveSecret("aiApiKey", "")}
-                style={{ marginLeft: "8px", background: "none", border: "none" }}
-                title="Clear"
-              >
-                Clear
-              </button>
-            </p>
-          ) : (
-            <p>
-              AI API key: <span style={{ color: "transparent" }}> (not set)</span>
-              <button
-                onClick={() => saveSecret("aiApiKey", "test-ai-key")}
-                style={{ marginLeft: "8px" }}
-                title="Set test"
-              >
-                Set test
-              </button>
-            </p>
-          )}
-          {saving && <p>Saving secret&hellip;</p>}
         </>
       ) : (
         <>
@@ -198,5 +255,4 @@ export function App() {
     </main>
   );
 }
-
 export default App;
