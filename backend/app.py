@@ -51,6 +51,9 @@ _loaded = _load_env(_ENV_PATH)
 for k, v in _loaded.items():
     os.environ.setdefault(k, v)
 
+if not os.environ.get("VERCERTA_PROXY_SECRET", "").strip():
+    raise SystemExit("VERCERTA_PROXY_SECRET is missing or empty")
+
 
 def verify_proxy_header(x_vercerta_proxy: str = Header(None)) -> bool:
     """Constant-time compare of the proxy header.

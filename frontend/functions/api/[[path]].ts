@@ -4,7 +4,7 @@
  *
  * @see https://developers.cloudflare.com/pages/functions/
  */
-export const onRequest = async (request, env, ctx): Promise<Response> => {
+export const onRequest = async ({ request, env }: any): Promise<Response> => {
   const url = new URL(request.url);
 
   // Only forward /api/* paths
