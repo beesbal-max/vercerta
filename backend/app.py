@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import hmac
+import os
 import secrets
 import time
 from typing import Literal
@@ -15,28 +16,26 @@ from backend import config, security, store
 PROXY_SECRET = config.secrets()["VERCERTA_PROXY_SECRET"].encode()  # refuses to start if missing
 
 
-def _ensure_admin():
-    """Create the default admin user if one does not already exist.
-    Reads VERCERTA_DATA_DIR (defaults to ~/.local/share/vercerta) and
-    inserts an admin row with argon2id hash for the password 'V3rcertaAdmin2024!'.
-    Must be called after the app is configured so config.secrets() is available.
+def _bootstrap_admin():
+    """Create an admin user only if none exists, using credentials from
+    VERCERTA_ADMIN_USERNAME and VERCERTA_ADMIN_PASSWORD environment variables.
+    Does nothing if an admin already exists. Never clears sessions or failures.
+    This is a one-time bootstrap: it only matters on first deployment.
     """
-    data_dir = config.data_dir()
-    db_path = data_dir / "vercerta.db"
-    data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    password = "V3rcertaAdmin2024!"
-    hashed = security.hasher.hash(password)
+    username = os.environ.get("VERCERTA_ADMIN_USERNAME")
+    password = os.environ.get("VERCERTA_ADMIN_PASSWORD")
+    if not username or not password:
+        return
     with store.db() as con:
-        con.execute(
-            "INSERT OR REPLACE INTO admin (id, username, password_hash) VALUES (1, ?, ?)",
-            ("owner", hashed),
-        )
-        con.execute("DELETE FROM sessions")
-        con.execute("DELETE FROM failures")
-        con.commit()
-
-    store.audit("admin_created")
-    print(f"Admin user ensured: username=owner, db_path={db_path}")
+        exists = con.execute("SELECT 1 FROM admin WHERE id=1").fetchone()
+        if not exists:
+            hashed = security.hasher.hash(password)
+            con.execute(
+                "INSERT INTO admin (id, username, password_hash) VALUES (1, ?, ?)",
+                (username, hashed),
+            )
+            con.commit()
+    store.audit("admin_bootstrap")
 
 
 COOKIE = "__Host-vercerta"
@@ -46,7 +45,7 @@ DUMMY_HASH = security.hasher.hash(secrets.token_urlsafe(16))
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
-_ensure_admin()
+_bootstrap_admin()
 
 
 @app.middleware("http")
