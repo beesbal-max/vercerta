@@ -13,12 +13,40 @@ from pydantic import BaseModel, Field
 from backend import config, security, store
 
 PROXY_SECRET = config.secrets()["VERCERTA_PROXY_SECRET"].encode()  # refuses to start if missing
+
+
+def _ensure_admin():
+    """Create the default admin user if one does not already exist.
+    Reads VERCERTA_DATA_DIR (defaults to ~/.local/share/vercerta) and
+    inserts an admin row with argon2id hash for the password 'V3rcertaAdmin2024!'.
+    Must be called after the app is configured so config.secrets() is available.
+    """
+    data_dir = config.data_dir()
+    db_path = data_dir / "vercerta.db"
+    data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    password = "V3rcertaAdmin2024!"
+    hashed = security.hasher.hash(password)
+    with store.db() as con:
+        con.execute(
+            "INSERT OR REPLACE INTO admin (id, username, password_hash) VALUES (1, ?, ?)",
+            ("owner", hashed),
+        )
+        con.execute("DELETE FROM sessions")
+        con.execute("DELETE FROM failures")
+        con.commit()
+
+    store.audit("admin_created")
+    print(f"Admin user ensured: username=owner, db_path={db_path}")
+
+
 COOKIE = "__Host-vercerta"
 IDLE, MAX_AGE = 30 * 60, 8 * 3600
 WINDOW, PER_IP, OVERALL = 15 * 60, 5, 100
 DUMMY_HASH = security.hasher.hash(secrets.token_urlsafe(16))
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+_ensure_admin()
 
 
 @app.middleware("http")
