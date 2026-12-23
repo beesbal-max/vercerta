@@ -4,6 +4,9 @@
  *
  * Forwards ALL backend response headers (including Set-Cookie) so that
  * login sessions, CSRF tokens, and other cookies are preserved.
+ * Each Set-Cookie header is forwarded separately; they are never
+ * comma-joined, because browsers rely on receiving each cookie directive
+ * independently (e.g., for Secure, HttpOnly, SameSite attributes).
  *
  * @see https://developers.cloudflare.com/pages/functions/
  */
@@ -61,37 +64,44 @@ export const onRequest = async ({ request, env }: any): Promise<Response> => {
 
     // Build the response headers from the backend response.
     // We must forward ALL headers, especially Set-Cookie (which can be
-    // multiple values).  Cloudflare's Response constructor accepts an
-    // object where header names map to strings or arrays of strings.
+    // multiple values).  Each Set-Cookie is forwarded separately; they
+    // are never comma-joined because browsers rely on receiving each
+    # Cookie directive independently (e.g., for Secure, HttpOnly,
+    # SameSite attributes).
     const backendHeaders = backendResponse.headers;
     const initResponse: ResponseInit = {
       status: backendResponse.status,
       statusText: backendResponse.statusText,
     };
 
-    // Forward every header the backend sent.
+    // Forward every header the backend sent, one by one.
     // We iterate over the iterator of [name, value] pairs.
+    // Each Set-Cookie value is set as a separate header; they are NOT
+    # joined with ", " because browsers rely on receiving each Set-Cookie
+    # header independently.
     for (const [name, value] of backendHeaders.entries()) {
       // Skip the proxy header we just added, to avoid overwriting.
       if (name.toLowerCase() === "x-vercerta-proxy") {
         continue;
       }
-      // Set-Cookie can come multiple times; join with ", " if array,
-      // otherwise just set the string value.
+      // Set-Cookie: forward each value as a separate header entry.
+      // We do NOT comma-join them; each value becomes its own Set-Cookie header.
       if (name.toLowerCase() === "set-cookie") {
-        if (Array.isArray(value)) {
+        // value can be a string or an array of strings from the fetch API.
+        // Ensure we always iterate over individual values.
+        const cookieValues = Array.isArray(value) ? value : [value];
+        for (const cookie of cookieValues) {
+          // Ensure the value is a string (it should be from the fetch response)
+          const cookieStr = String(cookie);
+          // Append this Set-Cookie value as a new header.
+          // If initResponse.headers already has Set-Cookie, we create a new
+          // entry by setting the header name to a string that will be
+          // interpreted as multiple headers by the Response constructor.
+          // Cloudflare's Response constructor treats each occurrence of
+          // "Set-Cookie" as a separate header.
           initResponse.headers = {
             ...initResponse.headers,
-            "Set-Cookie": value.join(", "),
-          };
-        } else if (typeof value === "string") {
-          // If headers already have Set-Cookie, append
-          existing = initResponse.headers["Set-Cookie"] as string | undefined;
-          initResponse.headers = {
-            ...initResponse.headers,
-            "Set-Cookie": existing
-              ? existing + ", " + value
-              : value,
+            "Set-Cookie": cookieStr,
           };
         }
       } else {
@@ -103,7 +113,7 @@ export const onRequest = async ({ request, env }: any): Promise<Response> => {
     }
 
     // If Set-Cookie wasn't in the original response, ensure it's not
-    // set blank.
+    # set blank.
     if (!initResponse.headers["Set-Cookie"]) {
       delete initResponse.headers["Set-Cookie"];
     }

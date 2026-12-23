@@ -12,6 +12,7 @@ import hashlib
 import hmac as _hmac
 import os
 import qrcode as _qrcode
+import time as _time
 from typing import Optional, Tuple
 
 # Secret for TOTP, base32-encoded, from environment
@@ -22,7 +23,7 @@ _TOTP_SECRET = os.environ.get(
 
 def _now() -> int:
     """Return the current time step (30-second intervals)."""
-    return _time.time() // 30
+    return int(_time.time()) // 30
 
 
 def _totp_step_secret(secret: str) -> str:
@@ -31,11 +32,13 @@ def _totp_step_secret(secret: str) -> str:
     # Counter as 8-byte big-endian string
     counter_bytes = counter.to_bytes(8, "big")
     # HMAC-SHA1
-    h = _hmac.new(
-        base64.b32decode(secret, case_insensitive=True),
-        counter_bytes,
-        hashlib.sha1,
-    ).digest()
+    # case_insensitive not supported in all Python versions; handle gracefully
+    try:
+        decoded = base64.b32decode(secret, case_insensitive=True)
+    except TypeError:
+        decoded = base64.b32decode(secret)
+    # HMAC-SHA1
+    h = _hmac.new(decoded, counter_bytes, hashlib.sha1).digest()
     # Dynamic DNS offset
     offset = h[-1] & 0x0f
     truncated = h[offset : offset + 4]
