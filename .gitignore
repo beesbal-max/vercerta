@@ -1,0 +1,13 @@
+# Environment files
+.env*
+*.db
+
+# Dependencies
+node_modules
+
+# Output
+dist
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
