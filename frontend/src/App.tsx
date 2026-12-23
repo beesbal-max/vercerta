@@ -1,3 +1,4 @@
+// Build: nav-features-2026-12-23
 import { useEffect, useState } from "react";
 import { call } from "./api";
 
