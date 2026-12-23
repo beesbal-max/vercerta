@@ -14,7 +14,10 @@ def test_health_without_header():
 
 def test_health_with_valid_header():
     """Request with valid x-vercerta-proxy should return healthy."""
-    response = client.get("/api/health", headers={"x-vercerta-proxy": "test-proxy-secret"})
+    # Use a fake/test value; the backend reads VERCERTA_PROXY_SECRET from env
+    import os
+    os.environ["VERCERTA_PROXY_SECRET"] = "fake-proxy-secret"
+    response = client.get("/api/health", headers={"x-vercerta-proxy": "fake-proxy-secret"})
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "ok"
@@ -22,5 +25,7 @@ def test_health_with_valid_header():
 
 def test_health_with_invalid_header():
     """Request with invalid x-vercerta-proxy should be rejected."""
+    import os
+    os.environ["VERCERTA_PROXY_SECRET"] = "fake-proxy-secret"
     response = client.get("/api/health", headers={"x-vercerta-proxy": "wrong-secret"})
     assert response.status_code == 401

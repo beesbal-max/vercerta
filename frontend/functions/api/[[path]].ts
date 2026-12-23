@@ -4,63 +4,69 @@
  *
  * @see https://developers.cloudflare.com/pages/functions/
  */
-export default {
-  async fetch(request, env, ctx): Promise<Response> {
-    const url = new URL(request.url);
+export const onRequest = async (request, env, ctx): Promise<Response> => {
+  const url = new URL(request.url);
 
-    // Only forward /api/* paths
-    if (!url.pathname.startsWith("/api/")) {
-      return new Response("Not Found", { status: 404 });
-    }
+  // Only forward /api/* paths
+  if (!url.pathname.startsWith("/api/")) {
+    return new Response("Not Found", { status: 404 });
+  }
 
-    // Get the proxy secret from environment variables
-    // The owner sets VERCERTA_PROXY_SECRET in ~/.config/vercerta/secrets.env
-    const proxySecret = env.VERCERTA_PROXY_SECRET || "test-proxy-secret";
+  // Require BACKEND_URL - no default
+  if (!env.BACKEND_URL) {
+    return new Response(
+      JSON.stringify({ error: "Missing BACKEND_URL environment variable" }),
+      { status: 500, headers: { "content-type": "application/json" } }
+    );
+  }
 
-    // Extract the original request details
-    const method = request.method;
-    const pathname = url.pathname;
-    const search = url.search;
-    const body = await request.clone().text();
+  // Require VERCERTA_PROXY_SECRET - no default
+  if (!env.VERCERTA_PROXY_SECRET) {
+    return new Response(
+      JSON.stringify({ error: "Missing VERCERTA_PROXY_SECRET environment variable" }),
+      { status: 500, headers: { "content-type": "application/json" } }
+    );
+  }
 
-    // Construct the backend URL
-    // The owner sets BACKEND_URL in their environment
-    const backendUrl = env.BACKEND_URL || "http://127.0.0.1:8000";
+  const proxySecret = env.VERCERTA_PROXY_SECRET;
+  const method = request.method;
+  const pathname = url.pathname;
+  const search = url.search;
+  const body = await request.clone().text();
 
-    // Forward the request to the backend
-    const backendUrlObj = new URL(backendUrl);
-    backendUrlObj.pathname = pathname;
-    backendUrlObj.search = search;
+  // Construct the backend URL from env.BACKEND_URL plus request path and query
+  const backendUrl = new URL(env.BACKEND_URL);
+  backendUrl.pathname = pathname;
+  backendUrl.search = search;
 
-    const init: RequestInit = {
-      method,
-      headers: new Headers(request.headers),
-    };
+  const init: RequestInit = {
+    method,
+    headers: new Headers(request.headers),
+  };
 
-    // Add the proxy secret header
-    init.headers.set("x-vercerta-proxy", proxySecret);
+  // Add the proxy secret header
+  init.headers.set("x-vercerta-proxy", proxySecret);
 
-    // Include body for POST/PUT/PATCH requests
-    if (body && method !== "GET" && method !== "HEAD") {
-      init.body = body;
-      init.headers.set("content-type", request.headers.get("content-type") || "application/json");
-    }
+  // Include body for POST/PUT/PATCH requests
+  if (body && method !== "GET" && method !== "HEAD") {
+    init.body = body;
+    init.headers.set("content-type", request.headers.get("content-type") || "application/json");
+  }
 
-    const backendResponse = await fetch(backendUrlObj.toString(), init);
+  const backendResponse = await fetch(backendUrl.toString(), init);
 
-    // Return the response from the backend
-    const contentType = backendResponse.headers.get("content-type");
-    const responseBody = await backendResponse.clone().text();
+  // Return the response from the backend
+  const contentType = backendResponse.headers.get("content-type");
+  const responseBody = await backendResponse.clone().text();
 
-    const initResponse: ResponseInit = {
-      status: backendResponse.status,
-      statusText: backendResponse.statusText,
-    };
+  const initResponse: ResponseInit = {
+    status: backendResponse.status,
+    statusText: backendResponse.statusText,
+  };
 
-    if (contentType) {
-      initResponse.headers = { "content-type": contentType };
-    }
+  if (contentType) {
+    initResponse.headers = { "content-type": contentType };
+  }
 
-    return new Response(responseBody, initResponse);
-  },
+  return new Response(responseBody, initResponse);
 };

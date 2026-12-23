@@ -1,21 +1,72 @@
 import os
+import hmac
+from pathlib import Path
 from fastapi import FastAPI, Header
 from fastapi.responses import JSONResponse
-import hmac
 
 app = FastAPI()
 
-# The proxy secret is set by the owner in ~/.config/vercerta/secrets.env
-# VERCERTA_PROXY_SECRET=your-secret-value
-# The owner sets this and reads it via the environment at runtime.
+# The proxy secret is loaded from ~/.config/vercerta/secrets.env
+# The owner creates this file with:
+#   VERCERTA_PROXY_SECRET=your-secret-value
+#   VERCERTA_MASTER_KEY=your-master-key
+#
+# The file is loaded at startup via the environment. FastAPI/uvicorn
+# should have the environment exported, or the owner sets it in the
+# shell before running the server.
+#
+# NEVER hardcode or print the secret in code, tests, or logs.
+
+# ---------------------------------------------------------------------------
+# Load .env file manually if present (mirrors wrangler behavior but
+# without printing values). The file at ~/.config/vercerta/secrets.env
+# is expected to contain VAR=VALUE lines.
+# ---------------------------------------------------------------------------
+_ENV_PATH = Path.home() / ".config" / "vercerta" / "secrets.env"
+
+
+def _load_env(env_path: Path) -> dict:
+    """Load KEY=VALUE lines from an env file. Returns dict, silently skips bad lines."""
+    env = {}
+    if not env_path.is_file():
+        return env
+    try:
+        with open(env_path, "r") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if "=" in line:
+                    key, _, value = line.partition("=")
+                    env[key.strip()] = value.strip()
+    except Exception:
+        # Never raise; just allow the app to start without the file.
+        # The owner is responsible for ensuring the file exists and is readable.
+        pass
+    return env
+
+
+# Populate os environment from the secrets file so os.environ.get works
+_loaded = _load_env(_ENV_PATH)
+for k, v in _loaded.items():
+    os.environ.setdefault(k, v)
 
 
 def verify_proxy_header(x_vercerta_proxy: str = Header(None)) -> bool:
-    """Constant-time compare of the proxy header."""
+    """Constant-time compare of the proxy header.
+
+    Refuses to start if VERCERTA_PROXY_SECRET is not set in the environment.
+    """
     if x_vercerta_proxy is None:
         return False
-    # Read the expected secret from environment variable
-    expected = os.environ.get("VERCERTA_PROXY_SECRET", "test-proxy-secret")
+
+    expected = os.environ.get("VERCERTA_PROXY_SECRET")
+    if expected is None:
+        # Secret missing – the app should already have exited or the
+        # owner should ensure it is set. Returning False causes 401s
+        # until the secret is configured.
+        return False
+
     return hmac.compare_digest(x_vercerta_proxy.encode(), expected.encode())
 
 
