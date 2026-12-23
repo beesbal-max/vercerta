@@ -4,7 +4,7 @@ import { call } from "./api";
 type User = { username: string; csrf: string };
 type Entry = { ts: number; event: string; ip: string };
 type SecretKey = "gmailAppPassword" | "aiApiKey";
-type NavItem = { id: string; label: string };
+type NavItem = { id: string; label: string; hint?: string };
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
