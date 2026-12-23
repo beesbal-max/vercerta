@@ -4,7 +4,7 @@ from pathlib import Path
 from fastapi import FastAPI, Header
 from fastapi.responses import JSONResponse
 
-app = FastAPI()
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 # The proxy secret is loaded from ~/.config/vercerta/secrets.env
 # The owner creates this file with:
