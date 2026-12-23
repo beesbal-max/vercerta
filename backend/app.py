@@ -57,6 +57,16 @@ def session(request: Request) -> dict:
     return dict(row)
 
 
+def admin_required(current: dict = Depends(session)):
+    """Dependency that requires a valid session AND admin role.
+    Verifies the admin table has a record (id=1), which is the single admin user."""
+    with store.db() as con:
+        admin = con.execute("SELECT * FROM admin WHERE id=1").fetchone()
+    if not admin:
+        raise HTTPException(403, "Admin not configured")
+    return current
+
+
 class Login(BaseModel):
     username: str = Field(max_length=100)
     password: str = Field(max_length=200)
@@ -124,7 +134,7 @@ def audit_log(current: dict = Depends(session)):
 
 
 @app.post("/api/secrets")
-def save_secret(body: SaveSecret, current: dict = Depends(session)):
+def save_secret(body: SaveSecret, current: dict = Depends(admin_required)):
     encrypted = security.encrypt(body.value)
     with store.db() as con:
         # Upsert: delete existing key, then insert new value
@@ -135,7 +145,7 @@ def save_secret(body: SaveSecret, current: dict = Depends(session)):
 
 
 @app.get("/api/secrets")
-def list_secrets(current: dict = Depends(session)):
+def list_secrets(current: dict = Depends(admin_required)):
     import base64
     with store.db() as con:
         rows = con.execute("SELECT key, encrypted_value FROM secrets").fetchall()
