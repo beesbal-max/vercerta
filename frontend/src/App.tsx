@@ -132,7 +132,7 @@ export function App() {
 
   return (
     <main style={{ maxWidth: 480, margin: "40px auto", padding: 16, fontFamily: "sans-serif" }}>
-      <h1>Vercerta Admin</h1>
+      <h1>Vercerta Dashboard</h1>
       {user ? (
         <>
           <p>Logged in as {user.username}</p>
