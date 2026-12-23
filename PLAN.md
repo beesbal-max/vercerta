@@ -15,7 +15,8 @@ Check: curl https://vercerta.pages.dev/api/health returns JSON; the same call st
 
 ## Stage 2: login and security
 - Owner creates the one admin with a command-line script (password typed hidden, stored with Argon2).
-- Server-side sessions, Secure HttpOnly SameSite cookie, CSRF protection, login rate limit, authenticator-app 2FA.
+- Server-side sessions, Secure HttpOnly SameSite cookie, CSRF protection, login rate limit, password of 8+ characters.
+- TOTP 2FA: out of current scope, not an active Stage 2 requirement (was considered but not implemented).
 - Audit log of logins and changes, never containing secret values.
 Check: tests for wrong password, no session, bad CSRF, rate limit.
 

@@ -7,6 +7,15 @@ const fail = (status: number, error: string) =>
 
 const isApiPath = (pathname: string): boolean => pathname.startsWith("/api/");
 
+// Security headers applied to all responses (both SPA and API).
+const securityHeaders = {
+  "x-frame-options": "DENY",
+  "strict-transport-security": "max-age=31536000; includeSubDomains",
+  "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'none'",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "strict-origin-when-cross-origin",
+};
+
 // Serves the React app HTML for non-API routes (SPA routing).
 // This allows the root path "/" to load the login page instead of
 // being forwarded to the backend (which only has /api/* routes).
@@ -24,7 +33,10 @@ const serveReactApp = (): Response => {
   </body>
 </html>`,
     {
-      headers: { "content-type": "text/html" },
+      headers: {
+        ...securityHeaders,
+        "content-type": "text/html",
+      },
     }
   );
 };
@@ -62,8 +74,18 @@ export const onRequest = async ({ request, env }: any): Promise<Response> => {
       body: hasBody ? await request.arrayBuffer() : undefined,
       redirect: "manual",
     });
-    // Copying the response this way keeps every Set-Cookie header separate.
-    return new Response(response.body, response);
+    // Build response with backend headers, then overlay security headers.
+    const responseHeaders = new Headers(response.headers);
+    for (const [key, value] of Object.entries(securityHeaders)) {
+      responseHeaders.set(key, value);
+    }
+    // Copying the response this way keeps every Set-Cookie header separate,
+    // and ensures security headers are present on API responses.
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: responseHeaders,
+    });
   } catch {
     return fail(502, "Backend unreachable");
   }

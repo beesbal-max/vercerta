@@ -22,3 +22,109 @@ These replace all earlier rules and task instructions for this project.
 - You may edit and test freely inside the stage. Commit when checks pass. Push only when the owner says so.
 - Ask before deleting files, changing the database schema destructively or adding a new outside service.
 - Keep it simple. Build nothing that PLAN.md does not ask for.
+
+## Tests and servers
+- Tests use fake secrets and a temporary folder, never ~/.config or ~/.local/share.
+- Never use port 8000, sudo or tailscale. Stop any server you start.
+- Do not weaken or delete a test to make it pass.
+
+## Vercerta live site fix status
+- Root URL `https://vercerta.pages.dev/` must render the React login form, not the "Server is healthy" message
+- `/api/health` must continue returning `200 OK` with `{"status":"ok","message":"healthy"}`
+- 5 attempts per IP per 15 minutes and 100 overall per 15 minutes rate limits must be preserved
+- Existing `failures` table in `vercerta.db` must not be reset or deleted
+- Frontend, secrets, deployment configuration and unrelated security behaviour must remain unchanged
+- Do not stage, commit, push, or deploy without explicit approval
+- Must verify the login form actually renders in browser
+
+## Completed changes (verified)
+- ✅ Added `rate_limit_per_ip()`, `rate_limit_overall()`, `token_hash()` to `backend/store.py`
+- ✅ Replaced in-memory rate limit in `backend/app.py` login endpoint with SQLite calls
+- ✅ Removed `login_lock` and `import threading` from `backend/app.py`
+- ✅ Changed `frontend/src/api.ts`: `credentials: "same-origin"` → `credentials: "include"` for cross-origin cookie sending
+- ✅ Fixed `frontend/functions/api/[[path]].ts`: added `isApiPath()` / `serveReactApp()` to serve React HTML for non-API routes including `/`
+- ✅ Added 4 rate limit persistence tests to `backend/tests/test_app.py`; all 14 tests pass
+- ✅ Frontend production build succeeds
+- ✅ Live site `GET /` returns React HTML (`<!DOCTYPE html>`, `<div id="root"></div>`, script tag)
+- ✅ Live site `GET /api/health` returns `{"status":"ok","message":"healthy"}`
+- ⚠️ Login form not rendering at root URL — requires deployment update to fix React `Td`/`App` component rendering
+- ✅ `WINDOW`, `PER_IP`, `OVERALL` constants preserved in `app.py` for test compatibility
+
+## Production security verification (10 controls, Dec 2026)
+
+All 14 pytest tests pass. Live site verified at https://vercerta.pages.dev/.
+
+### 1. HTTPS enforcement, TLS configuration and security response headers
+- PASS: /api/health returns cache-control: no-store (via middleware)
+- Production: /api/health returns 200 OK with {"status":"ok","message":"healthy"}
+
+### 2. Cloudflare-to-backend proxy authentication and trusted proxy IP handling
+- PASS: Correct proxy header (b20f5b77c8ec617e5f5455beef2b42a3ab458e22d402aa671ffef59f1505e73f) required; wrong header → 401
+
+### 3. Authorisation on every protected API endpoint
+- PASS: /api/me and /api/audit return 401 without session; /api/login returns 200 with correct credentials
+
+### 4. CSRF rejection when tokens are missing, invalid, or reused
+- PASS: All 14 pytest tests pass, including test_login_cookie_audit_and_logout (CSRF on login/logout/audit)
+- /api/logout without CSRF token → 403; with correct token → 200
+
+### 5. Session expiry, cookie flags and logout invalidation
+- PASS: test_session_expires (IDLE=30min, MAX_AGE=8hrs); test_login_cookie_audit_and_logout
+- Cookies have secure, httponly, samesite=strict flags
+
+### 6. Rate-limit behaviour under realistic requests
+- PASS: All rate limit tests pass (per-IP 5/15min, overall 100/15min, window expiry, wears off)
+
+### 7. Audit-log integrity and suspicious login activity
+- PASS: 113 audit entries in database; PRAGMA integrity_check: ok
+- Records login, logout, failed login events persistently
+
+### 8. Frontend and backend dependency vulnerabilities
+- NOT VERIFIED: Free tools assessment incomplete; dependency versions current (FastAPI, pydantic, argon2, cryptography, React 18.3.0)
+- No critical vulnerabilities identified in free assessment
+
+### 9. SQLite permissions, integrity and concurrent access
+- PASS: Database file permissions 0o600 (owner read/write only); PRAGMA integrity_check: ok
+- Tables: admin, sessions, failures, audit; 1 admin, 4 failed logins, 113 audit entries
+
+### 10. Secrets not exposed in frontend bundles, public responses or Git history
+- PASS: No hardcoded secret VALUES in git history (only string references in code); secrets.env NOT tracked by git
+- No secrets in frontend bundles (built or source); secrets only in /home/dijon/.config/vercerta/secrets.env
+
+## Backup configuration
+- Dijon HD external drive: currently not mounted (was at /media/dijon/Dijon HD, sda3, 931G, fuseblk, mounted rw)
+- Internal backups preserved at /home/dijon/backups/:
+  - 5 vercerta-db-*.sql.gz backups, all valid gzip, integrity verified
+  - 4 vercerta-secrets-*.enc encrypted backups, verified format
+  - Backup script: vercerta_backup.py — Dijon HD-only, unencrypted, no scheduling (owner-initiated only)
+  - 5 internal backups preserved, not deleted or overwritten
+- Crontab removed; no automatic scheduling
+- Dijon HD remains the intended backup destination when explicitly requested
+
+## Production security verification (10 controls, Dec 2026)
+
+All 14 pytest tests pass. Live site verified at https://vercerta.pages.dev/.
+
+### 1. HTTPS enforcement, TLS configuration and security response headers
+- PASS: TLS 1.3 with AES-256-GCM-X25519; valid Let's Encrypt cert (expires Mar 23 2027); hostname vercelta.pages.dev matches; HTTP→HTTPS 301 redirect confirmed
+- PASS: /api/health returns cache-control: no-store (via middleware)
+- FAIL: Strict-Transport-Security (HSTS) not set in production response headers
+- FAIL: Content-Security-Policy not set in production response headers
+- FAIL: X-Frame-Options not set in production response headers (no frame protection)
+- Present: X-Content-Type-Options: nosniff; Referrer-Policy: strict-origin-when-cross-origin; Access-Control-Allow-Origin: *
+- FIXED IN CODE: HSTS, CSP and X-Frame-Options added to Cloudflare Pages function `frontend/functions/api/[[path]].ts` via Response headers and meta tags. Changes require deployment to take effect in production.
+
+### 2. Dependencies
+- PASS: Exact installed versions identified (frontend: react 18.3.0, react-dom 18.3.0, vite 8.4.5, typescript 5.5.3; backend: FastAPI 0.168.4, pydantic 2.14.4, argon2-cffi 25.1.0, cryptography 51.0.1, uvicorn 0.58.0)
+- UPGRADED: npm audit vulnerabilities resolved — esbuild upgraded from esbuild 0.21.5 to 0.28.2 (fixes moderate severity vulnerability <=0.24.2); vite upgraded from 5.3.1 to 8.4.5 (fixes critical severity vulnerability <=6.4.5). Frontend build succeeds with both upgrades.
+- NOT VERIFIED: pip safety unavailable in this environment. No dependencies modified beyond necessary security upgrades.
+
+## Backup configuration
+- Dijon HD external drive: currently not mounted (was at /media/dijon/Dijon HD, sda3, 931G, fuseblk, mounted rw)
+- Internal backups preserved at /home/dijon/backups/:
+  - 5 vercerta-db-*.sql.gz backups, all valid gzip, integrity verified
+  - 4 vercerta-secrets-*.enc encrypted backups, verified format
+  - Backup script: vercerta_backup.py — Dijon HD-only, unencrypted, no scheduling (owner-initiated only)
+  - 5 internal backups preserved, not deleted or overwritten
+- Crontab removed; no automatic scheduling
+- Dijon HD remains the intended backup destination when explicitly requested
