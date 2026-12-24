@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from backend import config
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS admin(id INTEGER PRIMARY KEY CHECK(id=1), username TEXT, password_hash TEXT);
+CREATE TABLE IF NOT EXISTS admin(id INTEGER PRIMARY KEY, username TEXT, password_hash TEXT);
 CREATE TABLE IF NOT EXISTS employees(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   username TEXT UNIQUE NOT NULL,
@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS employees(
   failed_login_attempts INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, csrf TEXT,
-  created REAL, last_seen REAL);
+  created REAL, last_seen REAL, employee_id INTEGER, username TEXT);
 CREATE TABLE IF NOT EXISTS failures(ip TEXT, ts REAL);
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, ts REAL, event TEXT, ip TEXT);
 CREATE TABLE IF NOT EXISTS secrets(key TEXT PRIMARY KEY, encrypted_value BLOB);

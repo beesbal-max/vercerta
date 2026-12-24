@@ -6,11 +6,21 @@ from backend import security, store
 
 def save(username: str, password: str):
     with store.db() as con:
-        con.execute("INSERT OR REPLACE INTO admin VALUES(1,?,?)",
-                    (username, security.hasher.hash(password)))
-        con.execute("DELETE FROM sessions")
-        con.execute("DELETE FROM failures")
-    store.audit("admin_saved")
+        # Check if an administrator with this username already exists
+        existing = con.execute(
+            "SELECT id FROM admin WHERE username=?", (username,)
+        ).fetchone()
+        if existing:
+            # Username already exists - do not overwrite
+            store.audit("admin_save_skipped_username_exists")
+            return
+        # Insert new administrator account without specifying id
+        # (auto-increment ensures unique id; preserves existing accounts)
+        con.execute(
+            "INSERT INTO admin (username, password_hash) VALUES (?, ?)",
+            (username, security.hasher.hash(password)),
+        )
+        store.audit("admin_saved")
 
 
 def main():

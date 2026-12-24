@@ -331,3 +331,62 @@ def test_secrets_endpoint_no_encrypted_values(admin):
         assert "key" in entry
         assert "configured" in entry
         assert "encrypted_value" not in entry
+
+
+def test_multi_admin_support(admin):
+    """Verify that CHECK(id=1) removal allows multiple administrator accounts.
+    
+    After the schema migration, the admin table allows rows with id != 1.
+    This test verifies that the fixture admin is preserved and that an
+    additional admin can be created without affecting existing functionality.
+    """
+    from backend import store
+    
+    # Verify the fixture admin exists
+    with store.db() as con:
+        admin_row = con.execute("SELECT * FROM admin WHERE id=1").fetchone()
+        assert admin_row is not None
+        assert admin_row["username"] == "owner"
+    
+    # Insert an additional administrator account
+    with store.db() as con:
+        con.execute("INSERT INTO admin (username, password_hash) VALUES (?, ?)",
+                    ("secondary_admin", "$argon2id$v=19$m=65536,t=3,p=4$hashplaceholder"))
+        con.commit()
+    
+    # Verify both admins exist
+    with store.db() as con:
+        count = con.execute("SELECT COUNT(*) FROM admin").fetchone()[0]
+        assert count == 2, f"Expected 2 admins, got {count}"
+        
+        # Verify fixture admin is preserved
+        fixture_admin = con.execute("SELECT * FROM admin WHERE id=1").fetchone()
+        assert fixture_admin["username"] == "owner"
+        
+        # Verify secondary admin at id=2
+        secondary = con.execute("SELECT * FROM admin WHERE id=2").fetchone()
+        assert secondary is not None
+        assert secondary["username"] == "secondary_admin"
+    
+    # Verify login as the fixture admin still works
+    c = client()
+    r = login(c)
+    assert r.status_code == 200
+    assert r.json()["username"] == "owner"
+    
+    # Verify admin_required still works
+    headers = {"x-csrf-token": r.json()["csrf"]}
+    r = c.get("/api/overview", headers=headers)
+    assert r.status_code == 200
+    
+    # Clean up: remove the secondary admin
+    with store.db() as con:
+        con.execute("DELETE FROM admin WHERE username = ?", ("secondary_admin",))
+        con.commit()
+    
+    # Verify fixture admin is still the only admin
+    with store.db() as con:
+        count = con.execute("SELECT COUNT(*) FROM admin").fetchone()[0]
+        assert count == 1, f"Expected 1 admin after cleanup, got {count}"
+        fixture_admin = con.execute("SELECT * FROM admin WHERE id=1").fetchone()
+        assert fixture_admin["username"] == "owner"

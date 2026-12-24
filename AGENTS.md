@@ -173,49 +173,25 @@ This test must pass as part of the standard test suite (`pytest backend/tests/`)
 - Critical security vulnerabilities may require credential rotation, but only with explicit owner authorisation.
 - No Code Mode session, automated process, or deployment script may override these rules.
 
-## Authorised Administrator Credential Protection (Effective Immediately)
+## Production Owner Account Rules (Effective Immediately)
 
-These rules are mandatory and override all earlier credential handling guidance.
+These rules are mandatory and govern the production Owner account specifically. They supersede all earlier credential handling guidance regarding the Owner account.
 
-### Administrator Credential Integrity
+1. **DEFER CREATION/CHANGE UNTIL GO-LIVE**: Do not create or change the Owner account until the owner explicitly authorises go-live preparation. The Owner account must not exist in the production database until the owner explicitly creates it through the application.
 
-- The administrator username is **admin**. It is always verified as `id=1` in the `admin` table.
-- The administrator password hash is stored in the `admin` table using Argon2id hashing.
-- **Never** reset, rotate, replace or overwrite the administrator credentials unless the owner explicitly requests it in writing.
-- **Never** generate replacement administrator credentials automatically.
-- **Never** modify the password hash during startup, bootstrap, migrations or deployment scripts.
-- **Never** expose the administrator password hash in logs, reports, source code, or documentation.
-- The existing administrator account (`id=1`) must be preserved across all application restarts, deployments and schema changes.
+2. **DEV/TEST ACCOUNTS**: Keep OpenCode's dedicated test-admin and test-employee accounts for development and testing only. These must never be used for production access.
 
-### Startup and Bootstrap Protection
+3. **TEST CREDENTIALS OUTSIDE REPOSITORY**: Store test credentials securely outside the repository. Never copy production credentials into test environments, source code, logs, documentation or test fixtures.
 
-- Application startup code (`_bootstrap_admin()` in `backend/app.py`) must only create an admin if **no admin exists** (checks `SELECT 1 FROM admin WHERE id=1`).
-- Startup must **not** modify an existing administrator's username or password hash.
-- Bootstrap processes must preserve the existing administrator record and its password hash.
-- Repeated application restarts must leave the administrator password hash **byte-for-byte identical**.
+4. **ISOLATED TEST DATABASE**: Use only the isolated test database for automated testing. The test database must be separate from and not modify the production `vercerta.db`.
 
-### Credential Change Authority
+5. **NEVER MODIFY PRODUCTION OWNER**: Never use or modify the owner's production administrator account. The production Owner account, once created, must not be altered by any OpenCode task, script, migration, test or automated process.
 
-- Any requested administrator credential change requires explicit, written instruction from the owner.
-- No automated process, deployment script, migration, or startup routine may alter the administrator credentials.
-- If a credential change is requested, the owner must provide the new password, and the hash must be updated manually via an explicit database update operation — no scripts or processes may perform this automatically.
+6. **NO PRODUCTION CREDENTIAL CHANGES WITHOUT APPROVAL**: Never change production usernames, passwords, password hashes or account records without explicit, written approval from the owner. Any such change requires the owner to provide new credentials through the application's secure mechanism.
 
-### Regression Test Requirement
+7. **GO-LIVE OWNER CREDENTIALS**: Before go-live, ask the owner to establish the final Owner username and password. The owner must personally create the Owner account through the application and set the final credentials.
 
-A regression test must exist that:
-1. Inserts an administrator with a known test password hash.
-2. Runs the application startup/bootstrap process.
-3. Verifies the username remains unchanged.
-4. Verifies the existing password hash remains unchanged.
-5. Verifies that running startup twice does not overwrite credentials.
-
-This test must pass as part of the standard test suite (`pytest backend/tests/`).
-
-### Enforcement
-
-- Violation of these rules blocks integration and production release.
-- Critical security vulnerabilities may require credential rotation, but only with explicit owner authorisation.
-- No Code Mode session, automated process, or deployment script may override these rules.
+8. **NO PRODUCTION CREDENTIAL DEPLOYMENTS**: Do not deploy or change production credentials as part of this task. Production credential changes are forbidden outside of explicit owner-initiated go-live preparation.
 
 ### Admin Dashboard Access Control (Mandatory)
 

@@ -17,21 +17,23 @@ PROXY_SECRET = config.secrets()["VERCERTA_PROXY_SECRET"].encode()  # refuses to 
 
 
 def _bootstrap_admin():
-    """Create an admin user only if none exists, using credentials from
-    VERCERTA_ADMIN_USERNAME and VERCERTA_ADMIN_PASSWORD environment variables.
-    Does nothing if an admin already exists. Never clears sessions or failures.
-    This is a one-time bootstrap: it only matters on first deployment.
+    """Create the first administrator account only if none exists,
+    using credentials from VERCERTA_ADMIN_USERNAME and
+    VERCERTA_ADMIN_PASSWORD environment variables.
+    Does nothing if an administrator account already exists.
+    Never clears sessions or failures. This is a one-time bootstrap:
+    it only matters on first deployment.
     """
     username = os.environ.get("VERCERTA_ADMIN_USERNAME")
     password = os.environ.get("VERCERTA_ADMIN_PASSWORD")
     if not username or not password:
         return
     with store.db() as con:
-        exists = con.execute("SELECT 1 FROM admin WHERE id=1").fetchone()
-        if not exists:
+        exists = con.execute("SELECT COUNT(*) FROM admin").fetchone()[0]
+        if exists == 0:
             hashed = security.hasher.hash(password)
             con.execute(
-                "INSERT INTO admin (id, username, password_hash) VALUES (1, ?, ?)",
+                "INSERT INTO admin (username, password_hash) VALUES (?, ?)",
                 (username, hashed),
             )
             con.commit()
@@ -86,12 +88,13 @@ def session(request: Request) -> dict:
 
 def admin_required(current: dict = Depends(session)):
     """Dependency that requires a valid session AND admin-only authorization.
-    Verifies the admin table has a record (id=1), which is the single admin user.
+    Verifies the session corresponds to an authenticated administrator.
     Explicitly denies access to any employee (where employee_id is set in session)."""
     with store.db() as con:
-        admin = con.execute("SELECT * FROM admin WHERE id=1").fetchone()
-    if not admin:
-        raise HTTPException(403, "Admin not configured")
+        # Verify at least one administrator account exists
+        admin_count = con.execute("SELECT COUNT(*) FROM admin").fetchone()[0]
+        if admin_count == 0:
+            raise HTTPException(403, "Admin not configured")
     # Deny employee access to admin-only resources
     if current.get("employee_id") is not None:
         raise HTTPException(403, "Insufficient permissions: admin access required")
@@ -153,8 +156,8 @@ def login(body: Login, request: Request, response: Response):
     if store.rate_limit_per_ip(ip, WINDOW, PER_IP) or store.rate_limit_overall(WINDOW, OVERALL):
         raise HTTPException(429, "Too many attempts. Try again in 15 minutes.")
     with store.db() as con:
-        # Check admin first (username 'admin' always maps to admin table)
-        admin = con.execute("SELECT * FROM admin WHERE id=1 AND username=?",
+        # Check admin by username (any administrator account)
+        admin = con.execute("SELECT * FROM admin WHERE username=?",
                             (body.username,)).fetchone()
         employee = con.execute("SELECT * FROM employees WHERE username=? AND is_active=1",
                                (body.username,)).fetchone()
@@ -172,7 +175,8 @@ def login(body: Login, request: Request, response: Response):
             token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
             with store.db() as con:
                 con.execute("DELETE FROM failures WHERE ip=?", (ip,))
-                con.execute("INSERT INTO sessions VALUES(?,?,?,?)", (store.token_hash(token), csrf, now, now))
+                con.execute("INSERT INTO sessions (token_hash, csrf, created, last_seen, username) VALUES (?,?,?,?,?)",
+                            (store.token_hash(token), csrf, now, now, admin["username"]))
             store.audit("login", ip)
             response.set_cookie(COOKIE, token, secure=True, httponly=True, samesite="strict", path="/")
             return {"username": admin["username"], "csrf": csrf, "employee_id": None}
@@ -193,9 +197,9 @@ def login(body: Login, request: Request, response: Response):
             token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
             with store.db() as con:
                 con.execute("DELETE FROM failures WHERE ip=?", (ip,))
-                con.execute("INSERT INTO sessions VALUES(?,?,?,?,?)",
+                con.execute("INSERT INTO sessions (token_hash, csrf, created, last_seen, employee_id) VALUES (?,?,?,?,?)",
                             (store.token_hash(token), csrf, now, now, employee["id"]))
-            store.audit("login", ip, employee_username=employee["username"])
+            store.audit("login", ip)
             response.set_cookie(COOKIE, token, secure=True, httponly=True, samesite="strict", path="/")
             return {"username": employee["username"], "csrf": csrf, "employee_id": employee["id"]}
 
@@ -211,8 +215,10 @@ def me(current: dict = Depends(session)):
     with store.db() as con:
         # Check if this is an admin session (employee_id is None) or employee session
         if current.get("employee_id") is None:
-            # Admin session
-            name = con.execute("SELECT username FROM admin WHERE id=1").fetchone()["username"]
+            # Admin session - use username from session
+            name = current.get("username") or con.execute(
+                "SELECT username FROM admin WHERE id=1"
+            ).fetchone()["username"]
         else:
             # Employee session
             emp = con.execute("SELECT username FROM employees WHERE id=?",
@@ -247,8 +253,14 @@ def save_secret(body: SaveSecret, request: Request, current: dict = Depends(admi
         if not body.current_password:
             raise HTTPException(400, "Password confirmation required to replace existing secret")
         with store.db() as con:
-            admin = con.execute("SELECT * FROM admin WHERE id=1").fetchone()
-        if not security.check_password(admin["password_hash"], body.current_password):
+            admin_username = current.get("username")
+            if admin_username:
+                admin = con.execute("SELECT password_hash FROM admin WHERE username=?",
+                                    (admin_username,)).fetchone()
+            else:
+                # Fallback for databases without username in session
+                admin = con.execute("SELECT password_hash FROM admin WHERE id=1").fetchone()
+        if not admin or not security.check_password(admin["password_hash"], body.current_password):
             store.audit("secret_replace_failed", client_ip(request))
             raise HTTPException(403, "Invalid password confirmation")
     encrypted = security.encrypt(body.value)
@@ -340,7 +352,10 @@ def overview(current: dict = Depends(admin_required)):
     """Return safe aggregate metrics for the admin dashboard overview."""
     now = time.time()
     with store.db() as con:
-        admin_row = con.execute("SELECT username FROM admin WHERE id=1").fetchone()
+        admin_username = current.get("username")
+        admin_row = admin_username or con.execute(
+            "SELECT username FROM admin WHERE id=1"
+        ).fetchone()
         session_count = con.execute(
             "SELECT COUNT(*) FROM sessions WHERE last_seen > ? AND created > ?",
             (now - IDLE, now - MAX_AGE),
@@ -457,8 +472,8 @@ def update_employee(employee_id: int, body: EmployeeUpdate, current: dict = Depe
             updates.append("full_name=?")
             params.append(body.full_name)
         if body.role is not None:
-            # Cannot promote to administrator via this endpoint if not already admin
-            if body.role == 'administrator' and con.execute("SELECT 1 FROM admin WHERE id=1").fetchone() is None:
+            # Cannot promote to administrator via this endpoint if no admin exists
+            if body.role == 'administrator' and con.execute("SELECT COUNT(*) FROM admin").fetchone()[0] == 0:
                 # Only existing admin can create another admin - but spec says never create duplicate admin
                 # Actually, per spec: "Never create a second administrator account"
                 # So we just allow it if admin exists, otherwise reject
