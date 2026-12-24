@@ -315,8 +315,24 @@ def test_smtp(body: TestConnection, current: dict = Depends(admin_required)):
 @app.get("/api/secrets")
 def list_secrets(current: dict = Depends(admin_required)):
     with store.db() as con:
-        rows = con.execute("SELECT key FROM secrets").fetchall()
-    return {"secrets": [{"key": row["key"], "configured": True} for row in rows]}
+        rows = con.execute("SELECT key, encrypted_value FROM secrets").fetchall()
+    # Backend returns configured: True only if the secret value exists,
+    # is non-empty, AND can be successfully decrypted.
+    # Empty, invalid, or undecryptable values must show "(not set)".
+    configured_secrets = []
+    for row in rows:
+        key = row["key"]
+        encrypted_blob = row["encrypted_value"]
+        try:
+            from backend.security import _fernet
+            fernet = _fernet()
+            decrypted = fernet.decrypt(encrypted_blob).decode()
+            is_non_empty = len(decrypted) > 0
+            configured = is_non_empty
+        except Exception:
+            configured = False
+        configured_secrets.append({"key": key, "configured": configured})
+    return {"secrets": configured_secrets}
 
 
 @app.get("/api/overview")
