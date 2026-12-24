@@ -87,7 +87,7 @@ const [employees, setEmployees] = useState<Employee[]>([]);
       }
       setSecrets(mapped);
     }).catch((e) => setMessage(e.message));
-  }, [user]);
+  }, []);
 
   useEffect(() => {
     if (user) {
