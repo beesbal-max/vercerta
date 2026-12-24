@@ -241,7 +241,61 @@ def test_smtp(body: TestConnection, current: dict = Depends(admin_required)):
 
 @app.get("/api/secrets")
 def list_secrets(current: dict = Depends(admin_required)):
-    import base64
     with store.db() as con:
-        rows = con.execute("SELECT key, encrypted_value FROM secrets").fetchall()
-    return {"secrets": [{"key": row["key"], "encrypted_value": base64.b64encode(row["encrypted_value"]).decode()} for row in rows]}
+        rows = con.execute("SELECT key FROM secrets").fetchall()
+    return {"secrets": [{"key": row["key"], "configured": True} for row in rows]}
+
+
+@app.get("/api/overview")
+def overview(current: dict = Depends(admin_required)):
+    """Return safe aggregate metrics for the admin dashboard overview."""
+    now = time.time()
+    with store.db() as con:
+        admin_row = con.execute("SELECT username FROM admin WHERE id=1").fetchone()
+        session_count = con.execute(
+            "SELECT COUNT(*) FROM sessions WHERE last_seen > ? AND created > ?",
+            (now - IDLE, now - MAX_AGE),
+        ).fetchone()[0]
+        total_audit = con.execute("SELECT COUNT(*) FROM audit").fetchone()[0]
+        events_last_24h = con.execute(
+            "SELECT COUNT(*) FROM audit WHERE ts > ?",
+            (now - 86400,),
+        ).fetchone()[0]
+        latest = con.execute(
+            "SELECT event, ts FROM audit ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        secret_count = con.execute("SELECT COUNT(*) FROM secrets").fetchone()[0]
+
+    return {
+        "backend": "online",
+        "database": "healthy",
+        "encryption": "configured",
+        "active_sessions": session_count,
+        "total_audit_events": total_audit,
+        "events_last_24h": events_last_24h,
+        "most_recent_event": {
+            "event": latest["event"] if latest else None,
+            "ts": latest["ts"] if latest else None,
+        },
+        "configured_secret_count": secret_count,
+    }
+
+
+@app.get("/api/sessions")
+def list_sessions(current: dict = Depends(admin_required)):
+    """Return active sessions only. Never returns token_hash or CSRF tokens."""
+    now = time.time()
+    with store.db() as con:
+        rows = con.execute(
+            "SELECT created, last_seen FROM sessions "
+            "WHERE last_seen > ? AND created > ? "
+            "ORDER BY last_seen DESC",
+            (now - IDLE, now - MAX_AGE),
+        ).fetchall()
+
+    return {
+        "sessions": [
+            {"reference": i + 1, "created": row["created"], "last_seen": row["last_seen"]}
+            for i, row in enumerate(rows)
+        ]
+    }

@@ -5,7 +5,29 @@ import { call } from "./api";
 type User = { username: string; csrf: string };
 type Entry = { ts: number; event: string; ip: string };
 type SecretKey = "gmailAddress" | "gmailAppPassword" | "aiApiKey";
-type NavItem = { id: string; label: string; hint?: string };
+type SecretEntry = { key: string; configured: boolean };
+type SessionEntry = { reference: number; created: number; last_seen: number };
+type OverviewMetrics = {
+  backend: string;
+  database: string;
+  encryption: string;
+  active_sessions: number;
+  total_audit_events: number;
+  events_last_24h: number;
+  most_recent_event: { event: string | null; ts: number | null };
+  configured_secret_count: number;
+};
+type NavItem = { id: string; label: string; hint?: string; planned?: boolean };
+
+const NAV_ITEMS: NavItem[] = [
+  { id: "overview", label: "Overview" },
+  { id: "employees", label: "Employees", planned: true },
+  { id: "activity", label: "Activity" },
+  { id: "roles", label: "Roles & Permissions", planned: true },
+  { id: "secrets", label: "Secrets & Integrations" },
+  { id: "settings", label: "Settings" },
+  { id: "system", label: "System Status", planned: true },
+];
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -20,7 +42,11 @@ export function App() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [testResults, setTestResults] = useState<Record<string, { success: boolean; message: string } | null>>({});
   const [saving, setSaving] = useState(false);
-  const [nav, setNav] = useState<NavItem>("activity");
+  const [nav, setNav] = useState<NavItem>("overview");
+  const [metrics, setMetrics] = useState<OverviewMetrics | null>(null);
+  const [sessions, setSessions] = useState<SessionEntry[]>([]);
+  const [metricsLoading, setMetricsLoading] = useState(false);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
 
   useEffect(() => {
     call("me").then(setUser).catch(() => {});
@@ -38,10 +64,24 @@ export function App() {
         aiApiKey: null,
       };
       for (const s of d.secrets) {
-        if (s.key in mapped) mapped[s.key] = s.encrypted_value ? "(saved)" : null;
+        if (s.key in mapped) mapped[s.key] = s.configured ? "(saved)" : null;
       }
       setSecrets(mapped);
     }).catch((e) => setMessage(e.message));
+  }, [user]);
+
+  useEffect(() => {
+    if (user) {
+      setMetricsLoading(true);
+      call("overview").then((d) => setMetrics(d)).catch((e) => setMessage(e.message)).finally(() => setMetricsLoading(false));
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (user) {
+      setSessionsLoading(true);
+      call("sessions").then((d) => setSessions(d.sessions)).catch((e) => setMessage(e.message)).finally(() => setSessionsLoading(false));
+    }
   }, [user]);
 
   const login = async () => {
@@ -64,7 +104,9 @@ export function App() {
       setUser(null);
       setEntries([]);
       setSecrets({ gmailAddress: null, gmailAppPassword: null, aiApiKey: null });
-      setNav("activity");
+      setMetrics(null);
+      setSessions([]);
+      setNav("overview");
     } catch (e) {
       setMessage((e as Error).message);
     }
@@ -85,36 +127,10 @@ export function App() {
     </p>
   );
 
-  const secretField = (key: SecretKey, label: string) => (
-    <p style={{ marginBottom: "12px" }}>
-      <label>{label}</label>
-      <br />
-      {secrets[key] === null ? (
-        <input
-          type="password"
-          value=""
-          onChange={(e) => setSecrets({ ...secrets, [key]: e.target.value })}
-          placeholder="Enter secret"
-        />
-      ) : (
-        <span>
-          <span style={{ color: "green" }}>{secrets[key]}</span>
-          <button
-            onClick={() => setSecrets({ ...secrets, [key]: null })} style={{ marginLeft: "8px" }}
-            title="Remove"
-          >
-            ×
-          </button>
-        </span>
-      )}
-    </p>
-  );
-
   const saveSecret = async (key: SecretKey, value: string) => {
     setSaving(true);
     try {
       const body: Record<string, unknown> = { key, value };
-      // Require password confirmation when replacing an existing secret
       if (secrets[key] !== null) {
         if (!confirmPassword) {
           setMessage("Password confirmation required to replace existing secret.");
@@ -180,65 +196,280 @@ export function App() {
     setSaving(false);
   };
 
-  const navItems: NavItem[] = [
-    { id: "activity", label: "Activity" },
-    { id: "secrets", label: "Secrets" },
-    { id: "settings", label: "Settings" },
-  ];
+  const isPlanned = (item: NavItem) => !!item.planned;
+
+  const overviewContent = (
+    <>
+      <h2>Overview</h2>
+      <p style={{ fontSize: 14, color: "#666", marginBottom: 20 }}>
+        Administrative dashboard summary. Session counts reflect active sessions only, not employee counts.
+      </p>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 16, marginBottom: 24 }}>
+        <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 8, padding: 16 }}>
+          <h3 style={{ margin: 0, fontSize: 12, textTransform: "uppercase", color: "#64748b", letterSpacing: "0.05em" }}>System status</h3>
+          <p style={{ margin: 6, fontSize: 14, fontWeight: 600 }}>
+            {metrics?.backend === "online" ? "● Online" : "● Offline"}
+          </p>
+          <p style={{ margin: 2, fontSize: 12, color: "#64748b" }}>Backend API</p>
+        </div>
+        <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 8, padding: 16 }}>
+          <h3 style={{ margin: 0, fontSize: 12, textTransform: "uppercase", color: "#64748b", letterSpacing: "0.05em" }}>Database</h3>
+          <p style={{ margin: 6, fontSize: 14, fontWeight: 600 }}>
+            {metrics?.database === "healthy" ? "● Healthy" : "● Error"}
+          </p>
+          <p style={{ margin: 2, fontSize: 12, color: "#64748b" }}>SQLite storage</p>
+        </div>
+        <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 8, padding: 16 }}>
+          <h3 style={{ margin: 0, fontSize: 12, textTransform: "uppercase", color: "#64748b", letterSpacing: "0.05em" }}>Active sessions</h3>
+          <p style={{ margin: 6, fontSize: 14, fontWeight: 600 }}>
+            {metrics?.active_sessions ?? 0}
+          </p>
+          <p style={{ margin: 2, fontSize: 12, color: "#64748b" }}>Sessions, not employees</p>
+        </div>
+        <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 8, padding: 16 }}>
+          <h3 style={{ margin: 0, fontSize: 12, textTransform: "uppercase", color: "#64748b", letterSpacing: "0.05em" }}>Configured secrets</h3>
+          <p style={{ margin: 6, fontSize: 14, fontWeight: 600 }}>
+            {metrics?.configured_secret_count ?? 0}
+          </p>
+          <p style={{ margin: 2, fontSize: 12, color: "#64748b" }}>Key names only</p>
+        </div>
+      </div>
+
+      <div style={{ marginBottom: 24 }}>
+        <h3 style={{ marginBottom: 12, fontSize: 16, color: "#1e293b" }}>Active sessions</h3>
+        <p style={{ fontSize: 12, color: "#64748b", marginBottom: 8 }}>
+          Sessions within 30-minute idle window and 8-hour maximum age. Session token hashes are never exposed.
+        </p>
+        <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: 8, overflow: "hidden" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+            <thead>
+              <tr style={{ textAlign: "left", background: "#f1f5f9" }}>
+                <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>ID</th>
+                <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>Created</th>
+                <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>Last seen</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sessions.length === 0 ? (
+                <tr>
+                  <td style={{ padding: 16, color: "#94a3b8", textAlign: "center" }} colSpan={3}>No active sessions</td>
+                </tr>
+              ) : (
+                sessions.map((s, i) => (
+                  <tr key={s.reference} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                    <td style={{ padding: 10, color: "#334155" }}>{s.reference}</td>
+                    <td style={{ padding: 10, color: "#334155" }}>{new Date(s.created * 1000).toLocaleString()}</td>
+                    <td style={{ padding: 10, color: "#334155" }}>{new Date(s.last_seen * 1000).toLocaleString()}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div style={{ marginBottom: 24 }}>
+        <h3 style={{ marginBottom: 12, fontSize: 16, color: "#1e293b" }}>Recent activity</h3>
+        <p style={{ fontSize: 12, color: "#64748b", marginBottom: 8 }}>
+          Attributable audit trail from backend audit log.
+        </p>
+        <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: 8, overflow: "hidden" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+            <thead>
+              <tr style={{ textAlign: "left", background: "#f1f5f9" }}>
+                <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>Time</th>
+                <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>Event</th>
+                <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>IP</th>
+              </tr>
+            </thead>
+            <tbody>
+              {entries.length === 0 ? (
+                <tr>
+                  <td style={{ padding: 16, color: "#94a3b8", textAlign: "center" }} colSpan={3}>No recent activity</td>
+                </tr>
+              ) : (
+                entries.slice(0, 10).map((e, i) => (
+                  <tr key={i} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                    <td style={{ padding: 10, color: "#334155" }}>{new Date(e.ts * 1000).toLocaleString()}</td>
+                    <td style={{ padding: 10, color: "#334155" }}>{e.event}</td>
+                    <td style={{ padding: 10, color: "#334155" }}>{e.ip}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div style={{ marginBottom: 24 }}>
+        <h3 style={{ marginBottom: 12, fontSize: 16, color: "#1e293b" }}>System health</h3>
+        <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 8, padding: 16 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+            <tbody>
+              <tr style={{ borderBottom: "1px solid #e2e8f0" }}>
+                <td style={{ padding: 10, color: "#64748b" }}>Backend API</td>
+                <td style={{ padding: 10, color: "#334155", fontWeight: 600 }}>
+                  {metrics?.backend === "online" ? "● Online" : "● Offline"}
+                </td>
+              </tr>
+              <tr style={{ borderBottom: "1px solid #e2e8f0" }}>
+                <td style={{ padding: 10, color: "#64748b" }}>Database</td>
+                <td style={{ padding: 10, color: "#334155", fontWeight: 600 }}>
+                  {metrics?.database === "healthy" ? "● Healthy" : "● Error"}
+                </td>
+              </tr>
+              <tr style={{ borderBottom: "1px solid #e2e8f0" }}>
+                <td style={{ padding: 10, color: "#64748b" }}>Encryption</td>
+                <td style={{ padding: 10, color: "#334155", fontWeight: 600 }}>
+                  {metrics?.encryption === "configured" ? "● Configured" : "● Missing"}
+                </td>
+              </tr>
+              <tr style={{ borderBottom: "1px solid #e2e8f0" }}>
+                <td style={{ padding: 10, color: "#64748b" }}>Total audit events</td>
+                <td style={{ padding: 10, color: "#334155", fontWeight: 600 }}>{metrics?.total_audit_events ?? 0}</td>
+              </tr>
+              <tr style={{ borderBottom: "1px solid #e2e8f0" }}>
+                <td style={{ padding: 10, color: "#64748b" }}>Events (last 24h)</td>
+                <td style={{ padding: 10, color: "#334155", fontWeight: 600 }}>{metrics?.events_last_24h ?? 0}</td>
+              </tr>
+              <tr>
+                <td style={{ padding: 10, color: "#64748b" }}>Most recent event</td>
+                <td style={{ padding: 10, color: "#334155", fontWeight: 600 }}>
+                  {metrics?.most_recent_event.event ? `${metrics.most_recent_event.event} (${new Date(metrics.most_recent_event.ts * 1000).toLocaleString()})` : "—"}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </>
+  );
 
   return (
-    <main style={{ maxWidth: 480, margin: "40px auto", padding: 16, fontFamily: "sans-serif" }}>
-      <h1>Vercerta Dashboard</h1>
-      {user ? (
-        <>
-          <p>Logged in as {user.username}</p>
-          <button onClick={logout}>Log out</button>
-          <nav style={{ margin: "16px 0", borderBottom: "1px solid #ddd" }}>
-            {navItems.map((item) => (
+    <div style={{ display: "flex", height: "100vh", fontFamily: "system-ui, -apple-system, sans-serif" }}>
+      <aside style={{ width: 260, background: "#1e293b", color: "#fff", display: "flex", flexDirection: "column" }}>
+        <div style={{ padding: 20, borderBottom: "1px solid #334155" }}>
+          <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700, letterSpacing: "-0.02em" }}>VERCERTA</h1>
+          <p style={{ margin: 4, fontSize: 11, color: "#94a3b8", textTransform: "uppercase", letterSpacing: "0.05em" }}>Admin Dashboard</p>
+        </div>
+        <nav style={{ padding: 12, flex: 1, overflowY: "auto" }}>
+          {NAV_ITEMS.map((item) => {
+            const active = nav === item.id;
+            const planned = item.planned;
+            return (
               <div
                 key={item.id}
-                style={{
-                  display: "inline-block",
-                  padding: "8px 16px",
-                  cursor: "pointer",
-                  color: nav === item.id ? "#0066cc" : "#333",
-                  textDecoration: "none",
-                  borderRadius: "4px",
-                  background: nav === item.id ? "#e6f7ff" : "transparent",
-                }}
                 onClick={() => setNav(item.id)}
                 role="button"
                 tabIndex={0}
                 onKeyDown={(e) => e.key === "Enter" && setNav(item.id)}
-                onFocus={() => setNav(item.id)}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  padding: 10,
+                  color: active ? "#fff" : planned ? "#64748b" : "#cbd5e1",
+                  background: active ? "#334155" : "transparent",
+                  borderRadius: 6,
+                  marginBottom: 6,
+                  cursor: planned ? "not-allowed" : "pointer",
+                  userSelect: "none",
+                  fontSize: 13,
+                  fontWeight: active ? 600 : 400,
+                }}
               >
+                <span style={{ marginRight: 10 }}>{planned ? "○" : "●"}</span>
                 {item.label}
+                {planned && <span style={{ marginLeft: "auto", fontSize: 10 }}>(planned)</span>}
               </div>
-            ))}
-          </nav>
-          {nav === "activity" ? (
+            );
+          })}
+          <div style={{ marginTop: 20, paddingTop: 12, borderTop: "1px solid #334155" }}>
+            <div style={{ fontSize: 11, color: "#94a3b8", marginBottom: 6 }}>{user?.username}</div>
+            <div style={{ fontSize: 11, color: "#94a3b8" }}>Administrator</div>
+            <button
+              onClick={logout}
+              style={{
+                marginTop: 10,
+                width: "100%",
+                padding: 8,
+                background: "transparent",
+                border: "1px solid #475569",
+                color: "#fff",
+                borderRadius: 6,
+                cursor: "pointer",
+                fontSize: 12,
+              }}
+            >
+              Log out
+            </button>
+          </div>
+        </nav>
+      </aside>
+      <main style={{ flex: 1, background: "#f1f5f9", overflow: "auto", padding: 24 }}>
+        <header style={{ marginBottom: 24, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div>
+            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 600, color: "#0f172a" }}>{nav.charAt(0).toUpperCase() + nav.slice(1)}</h1>
+            <p style={{ margin: 2, fontSize: 13, color: "#64748b" }}>
+              {nav === "overview" ? "Administrative dashboard summary. Session counts reflect active sessions only, not employee counts."
+              : nav === "activity" ? "View and filter employee activity audit trail."
+              : nav === "secrets" ? "Manage encrypted secrets and integration credentials."
+              : nav === "settings" ? "Application configuration and administrative preferences."
+              : "Section coming soon."}
+            </p>
+          </div>
+        </header>
+
+        {user ? (
+          nav === "overview" ? overviewContent :
+          nav === "activity" ? (
             <>
-              <h2>Recent activity</h2>
-              <ul>
-                {entries.map((e, i) => (
-                  <li key={i}>{new Date(e.ts * 1000).toLocaleString()}: {e.event} ({e.ip})</li>
-                ))}
-              </ul>
+              <h2 style={{ fontSize: 18, fontWeight: 600, color: "#0f172a", marginBottom: 12 }}>Recent activity</h2>
+              <p style={{ fontSize: 12, color: "#64748b", marginBottom: 12 }}>
+                View and filter employee activity audit trail.
+              </p>
+              <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: 8, overflow: "hidden" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                  <thead>
+                    <tr style={{ textAlign: "left", background: "#f1f5f9" }}>
+                      <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>Time</th>
+                      <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>Event</th>
+                      <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>IP</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {entries.length === 0 ? (
+                      <tr>
+                        <td style={{ padding: 16, color: "#94a3b8", textAlign: "center" }} colSpan={3}>No recent activity</td>
+                      </tr>
+                    ) : (
+                      entries.map((e, i) => (
+                        <tr key={i} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                          <td style={{ padding: 10, color: "#334155" }}>{new Date(e.ts * 1000).toLocaleString()}</td>
+                          <td style={{ padding: 10, color: "#334155" }}>{e.event}</td>
+                          <td style={{ padding: 10, color: "#334155" }}>{e.ip}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </>
-          ) : nav === "secrets" ? (
+          ) :
+          nav === "secrets" ? (
             <>
-              <h2>Dashboard secrets</h2>
-              <p style={{ fontSize: 14, color: " #666" }}>
+              <h2 style={{ fontSize: 18, fontWeight: 600, color: "#0f172a", marginBottom: 12 }}>Dashboard secrets</h2>
+              <p style={{ fontSize: 12, color: "#64748b", marginBottom: 12 }}>
                 Values are encrypted with Fernet. Never stored in plaintext.
               </p>
               <p>
-                <label>Gmail address</label><br />
+                <label style={{ display: "block", marginBottom: 6, fontSize: 13 }}>Gmail address</label><br />
                 {secrets.gmailAddress !== null ? (
                   <span>
                     <span style={{ color: "green" }}>{secrets.gmailAddress}</span>
                     <button
                       onClick={() => saveSecret("gmailAddress", "")}
-                      style={{ marginLeft: "8px", background: "none", border: "none" }}
+                      style={{ marginLeft: 8, background: "none", border: "none", color: "#64748b", cursor: "pointer" }}
                       title="Clear"
                     >
                       ×
@@ -251,10 +482,11 @@ export function App() {
                       value=""
                       onChange={(e) => setSecrets({ ...secrets, gmailAddress: e.target.value })}
                       placeholder="Enter Gmail address"
+                      style={{ padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
                     />
                     <button
                       onClick={() => saveSecret("gmailAddress", secrets.gmailAddress || "")}
-                      style={{ marginLeft: "8px" }}
+                      style={{ marginLeft: 8, padding: 6, background: "#3b82f6", color: "#fff", border: "none", borderRadius: 4, cursor: "pointer" }}
                       title="Save"
                     >
                       Save
@@ -263,16 +495,16 @@ export function App() {
                 )}
               </p>
               <p>
-                <label>Gmail app password</label><br />
+                <label style={{ display: "block", marginBottom: 6, fontSize: 13 }}>Gmail app password</label><br />
                 {secrets.gmailAppPassword !== null ? (
                   <span>
                     <span style={{ color: "green" }}>{secrets.gmailAppPassword}</span>
                     <button
                       onClick={() => saveSecret("gmailAppPassword", "")}
-                      style={{ marginLeft: "8px", background: "none", border: "none" }}
+                      style={{ marginLeft: 8, background: "none", border: "none", color: "#64748b", cursor: "pointer" }}
                       title="Clear"
                     >
-                      Clear
+                      ×
                     </button>
                   </span>
                 ) : (
@@ -282,10 +514,11 @@ export function App() {
                       value=""
                       onChange={(e) => setSecrets({ ...secrets, gmailAppPassword: e.target.value })}
                       placeholder="Enter app password"
+                      style={{ padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
                     />
                     <button
                       onClick={() => saveSecret("gmailAppPassword", secrets.gmailAppPassword || "")}
-                      style={{ marginLeft: "8px" }}
+                      style={{ marginLeft: 8, padding: 6, background: "#3b82f6", color: "#fff", border: "none", borderRadius: 4, cursor: "pointer" }}
                       title="Save"
                     >
                       Save
@@ -294,26 +527,28 @@ export function App() {
                 )}
                 {secrets.gmailAppPassword !== null && (
                   <>
-                    <p style={{ marginTop: "6px", marginBottom: "6px" }}>
-                      <label>Confirm password to replace:</label><br />
+                    <p style={{ marginTop: 6, marginBottom: 6, fontSize: 13 }}>
+                      <label style={{ display: "block", marginBottom: 4 }}>Confirm password to replace:</label>
                       <input
                         type="password"
                         value={confirmPassword}
                         onChange={(e) => setConfirmPassword(e.target.value)}
                         placeholder="Admin password"
+                        style={{ padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
                       />
                     </p>
-                    <div style={{ display: "flex", gap: "8px" }}>
+                    <div style={{ display: "flex", gap: 8 }}>
                       <button
                         onClick={testImap}
                         disabled={saving}
-                        style={{ marginRight: "8px" }}
+                        style={{ marginRight: 8, padding: 6, background: "#3b82f6", color: "#fff", border: "none", borderRadius: 4, cursor: saving ? "not-allowed" : "pointer" }}
                       >
                         Test IMAP
                       </button>
                       <button
                         onClick={testSmtp}
                         disabled={saving}
+                        style={{ padding: 6, background: "#3b82f6", color: "#fff", border: "none", borderRadius: 4, cursor: saving ? "not-allowed" : "pointer" }}
                       >
                         Test SMTP
                       </button>
@@ -321,8 +556,9 @@ export function App() {
                     {testResults.imap && (
                       <p
                         style={{
-                          marginTop: "6px",
-                          color: testResults.imap.success ? "green" : "red",
+                          marginTop: 6,
+                          color: testResults.imap.success ? "#16a34a" : "#dc2626",
+                          fontSize: 12,
                         }}
                       >
                         IMAP: {testResults.imap.message}
@@ -331,8 +567,9 @@ export function App() {
                     {testResults.smtp && (
                       <p
                         style={{
-                          marginTop: "6px",
-                          color: testResults.smtp.success ? "green" : "red",
+                          marginTop: 6,
+                          color: testResults.smtp.success ? "#16a34a" : "#dc2626",
+                          fontSize: 12,
                         }}
                       >
                         SMTP: {testResults.smtp.message}
@@ -342,13 +579,13 @@ export function App() {
                 )}
               </p>
               <p>
-                <label>AI API key</label><br />
+                <label style={{ display: "block", marginBottom: 6, fontSize: 13 }}>AI API key</label><br />
                 {secrets.aiApiKey !== null ? (
                   <span>
                     <span style={{ color: "green" }}>{secrets.aiApiKey}</span>
                     <button
                       onClick={() => saveSecret("aiApiKey", "")}
-                      style={{ marginLeft: "8px", background: "none", border: "none" }}
+                      style={{ marginLeft: 8, background: "none", border: "none", color: "#64748b", cursor: "pointer" }}
                       title="Clear"
                     >
                       ×
@@ -361,10 +598,11 @@ export function App() {
                       value=""
                       onChange={(e) => setSecrets({ ...secrets, aiApiKey: e.target.value })}
                       placeholder="Enter API key"
+                      style={{ padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
                     />
                     <button
                       onClick={() => saveSecret("aiApiKey", secrets.aiApiKey || "")}
-                      style={{ marginLeft: "8px" }}
+                      style={{ marginLeft: 8, padding: 6, background: "#3b82f6", color: "#fff", border: "none", borderRadius: 4, cursor: "pointer" }}
                       title="Save"
                     >
                       Save
@@ -372,26 +610,26 @@ export function App() {
                   </>
                 )}
                 {secrets.aiApiKey !== null && (
-                  <p style={{ marginTop: "6px", marginBottom: "6px" }}>
-                    <label>Confirm password to replace:</label><br />
+                  <p style={{ marginTop: 6, marginBottom: 6, fontSize: 13 }}>
+                    <label style={{ display: "block", marginBottom: 4 }}>Confirm password to replace:</label>
                     <input
                       type="password"
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
                       placeholder="Admin password"
+                      style={{ padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
                     />
                   </p>
                 )}
               </p>
-              {saving && <p>Saving secret&hellip;</p>}
+              {saving && <p style={{ fontSize: 12, color: "#64748b" }}>Saving secret&hellip;</p>}
             </>
-          ) : nav === "settings" ? (
+          ) :
+          nav === "settings" ? (
             <>
-              <h2>Settings</h2>
-              <p>
-                The Settings page displays and manages encrypted secrets stored in the
-                backend. Secrets are encrypted at rest using Fernet encryption and are
-                accessible only to the authenticated administrator.
+              <h2 style={{ fontSize: 18, fontWeight: 600, color: "#0f172a", marginBottom: 12 }}>Settings</h2>
+              <p style={{ fontSize: 12, color: "#64748b", marginBottom: 12 }}>
+                The Settings page displays and manages encrypted secrets stored in the backend. Secrets are encrypted at rest using Fernet encryption and are accessible only to the authenticated administrator.
               </p>
               <p>
                 Currently configured secrets:<br />
@@ -404,18 +642,27 @@ export function App() {
               </p>
             </>
           ) : (
-            <p>Select a section above</p>
-          )}
-        </>
-      ) : (
-        <>
-          {field("username", "Username")}
-          {field("password", "Password", "password")}
-          <button onClick={login}>Log in</button>
-        </>
-      )}
-      {message && <p role="alert">{message}</p>}
-    </main>
+            <>
+              <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 8, padding: 24, textAlign: "center" }}>
+                <p style={{ color: "#64748b", margin: 0, fontSize: 14 }}>{nav.charAt(0).toUpperCase() + nav.slice(1)} section coming soon.</p>
+              </div>
+            </>
+          )
+        ) : (
+          <>
+            <div style={{ maxWidth: 400, margin: "0 auto", paddingTop: 60 }}>
+              {field("username", "Username")}
+              {field("password", "Password", "password")}
+              <button onClick={login} style={{ marginTop: 12, padding: 8, background: "#3b82f6", color: "#fff", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 14, width: "100%" }}>
+                Log in
+              </button>
+            </div>
+          </>
+        )}
+        {message && <p role="alert" style={{ marginTop: 12, color: "#dc2626", fontSize: 13 }}>{message}</p>}
+      </main>
+    </div>
   );
 }
+
 export default App;

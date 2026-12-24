@@ -219,3 +219,59 @@ def test_smtp_connection_not_configured(admin):
     assert r.status_code == 200
     assert r.json()["success"] is False
     assert "not configured" in r.json()["message"]
+
+
+def test_overview_endpoint(admin):
+    """GET /api/overview returns aggregate metrics."""
+    c = client()
+    r = login(c)
+    csrf = r.json()["csrf"]
+    headers = {"x-csrf-token": csrf}
+    resp = c.get("/api/overview", headers=headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["backend"] == "online"
+    assert body["database"] == "healthy"
+    assert body["encryption"] == "configured"
+    assert isinstance(body["active_sessions"], int)
+    assert isinstance(body["total_audit_events"], int)
+    assert isinstance(body["events_last_24h"], int)
+    assert "most_recent_event" in body
+    assert "event" in body["most_recent_event"]
+    assert "ts" in body["most_recent_event"]
+    assert isinstance(body["configured_secret_count"], int)
+
+
+def test_sessions_endpoint(admin):
+    """GET /api/sessions returns active sessions only, never token_hash or csrf."""
+    c = client()
+    r = login(c)
+    csrf = r.json()["csrf"]
+    headers = {"x-csrf-token": csrf}
+    resp = c.get("/api/sessions", headers=headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert "sessions" in body
+    for s in body["sessions"]:
+        assert "reference" in s
+        assert "created" in s
+        assert "last_seen" in s
+        assert "token_hash" not in s
+        assert "csrf" not in s
+
+
+def test_secrets_endpoint_no_encrypted_values(admin):
+    """GET /api/secrets returns key names only, never encrypted_value."""
+    c = client()
+    r = login(c)
+    csrf = r.json()["csrf"]
+    headers = {"x-csrf-token": csrf}
+    # Save a secret first
+    c.post("/api/secrets", json={"key": "testKey", "value": "testValue"}, headers=headers)
+    resp = c.get("/api/secrets", headers=headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    for entry in body["secrets"]:
+        assert "key" in entry
+        assert "configured" in entry
+        assert "encrypted_value" not in entry
