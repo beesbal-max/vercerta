@@ -150,7 +150,7 @@ const [employees, setEmployees] = useState<Employee[]>([]);
     setSaving(true);
     try {
       const body: Record<string, unknown> = { key, value };
-      if (secrets[key] !== null) {
+      if (secrets[key] === "(saved)") {
         if (!confirmPassword) {
           setMessage("Password confirmation required to replace existing secret.");
           setSaving(false);

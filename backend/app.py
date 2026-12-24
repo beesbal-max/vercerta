@@ -246,23 +246,35 @@ def audit_log(current: dict = Depends(session)):
 
 @app.post("/api/secrets")
 def save_secret(body: SaveSecret, request: Request, current: dict = Depends(admin_required)):
-    # Require password confirmation when replacing an existing secret
+    # Require password confirmation when replacing an existing secret with a non-empty value
     with store.db() as con:
-        existing = con.execute("SELECT key FROM secrets WHERE key=?", (body.key,)).fetchone()
-    if existing:
-        if not body.current_password:
-            raise HTTPException(400, "Password confirmation required to replace existing secret")
-        with store.db() as con:
-            admin_username = current.get("username")
-            if admin_username:
-                admin = con.execute("SELECT password_hash FROM admin WHERE username=?",
-                                    (admin_username,)).fetchone()
-            else:
-                # Fallback for databases without username in session
-                admin = con.execute("SELECT password_hash FROM admin WHERE id=1").fetchone()
-        if not admin or not security.check_password(admin["password_hash"], body.current_password):
-            store.audit("secret_replace_failed", client_ip(request))
-            raise HTTPException(403, "Invalid password confirmation")
+        existing_row = con.execute("SELECT encrypted_value FROM secrets WHERE key=?", (body.key,)).fetchone()
+    if existing_row:
+        # Check if the existing secret has a non-empty, decryptable value
+        try:
+            from backend.security import _fernet
+            fernet = _fernet()
+            decrypted = fernet.decrypt(existing_row[0]).decode()
+            is_non_empty = len(decrypted) > 0
+        except Exception:
+            is_non_empty = False
+
+        if is_non_empty:
+            # Existing secret has a real value - require confirmation to replace
+            if not body.current_password:
+                raise HTTPException(400, "Password confirmation required to replace existing secret")
+            with store.db() as con:
+                admin_username = current.get("username")
+                if admin_username:
+                    admin = con.execute("SELECT password_hash FROM admin WHERE username=?",
+                                        (admin_username,)).fetchone()
+                else:
+                    # Fallback for databases without username in session
+                    admin = con.execute("SELECT password_hash FROM admin WHERE id=1").fetchone()
+            if not admin or not security.check_password(admin["password_hash"], body.current_password):
+                store.audit("secret_replace_failed", client_ip(request))
+                raise HTTPException(403, "Invalid password confirmation")
+        # else: existing secret is empty/undecryptable → treat as not configured, no confirmation needed
     encrypted = security.encrypt(body.value)
     with store.db() as con:
         con.execute("DELETE FROM secrets WHERE key=?", (body.key,))
