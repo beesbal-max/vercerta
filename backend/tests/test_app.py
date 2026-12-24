@@ -197,6 +197,62 @@ def test_correct_password_confirmation_allows_replace(admin):
     assert r.status_code == 200
 
 
+def test_save_gmail_app_password_new(admin):
+    """Saving a new Gmail app password should succeed without current_password."""
+    c = client()
+    r = login(c)
+    csrf = r.json()["csrf"]
+    headers = {"x-csrf-token": csrf}
+    # Save a new Gmail app password (no password confirmation needed for new key)
+    r = c.post("/api/secrets", json={"key": "gmailAppPassword", "value": "AppPassword123!"}, headers=headers)
+    assert r.status_code == 200
+    # Verify the secret appears in the list
+    resp = c.get("/api/secrets", headers=headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    keys = [entry["key"] for entry in body["secrets"]]
+    assert "gmailAppPassword" in keys
+
+
+def test_gmail_app_password_not_exposed_in_list(admin):
+    """GET /api/secrets should return key names only, never the encrypted app password value."""
+    c = client()
+    r = login(c)
+    csrf = r.json()["csrf"]
+    headers = {"x-csrf-token": csrf}
+    # Save a Gmail app password
+    r = c.post("/api/secrets", json={"key": "gmailAppPassword", "value": "SuperSecretAppPass!"}, headers=headers)
+    assert r.status_code == 200
+    # Retrieve the secrets list
+    resp = c.get("/api/secrets", headers=headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    for entry in body["secrets"]:
+        assert entry["key"] == "gmailAppPassword"
+        # Should NOT contain encrypted_value
+        assert "encrypted_value" not in entry
+
+
+def test_replace_gmail_app_password_with_confirmation(admin):
+    """Replacing an existing Gmail app password requires correct current_password."""
+    c = client()
+    r = login(c)
+    csrf = r.json()["csrf"]
+    headers = {"x-csrf-token": csrf}
+    # First save the original app password
+    c.post("/api/secrets", json={"key": "gmailAppPassword", "value": "OriginalAppPass!"}, headers=headers)
+    # Verify it's listed
+    resp = c.get("/api/secrets", headers=headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert any(e["key"] == "gmailAppPassword" for e in body["secrets"])
+    # Try replacing without current_password - should fail
+    r = c.post("/api/secrets", json={"key": "gmailAppPassword", "value": "NewAppPass!"}, headers=headers)
+    assert r.status_code == 400
+    assert "Password confirmation required" in r.json()["detail"]
+    # Try replacing with correct current_password - should succeed
+    r = c.post("/api/secrets", json={"key": "gmailAppPassword", "value": "NewAppPass!", "current_password": PASSWORD}, headers=headers)
+    assert r.status_code == 200
 def test_imap_connection_not_configured(admin):
     """IMAP test should return error when Gmail credentials not configured."""
     c = client()

@@ -125,6 +125,18 @@ class TestConnection(BaseModel):
     type: str = Field(max_length=20)  # "imap" or "smtp"
 
 
+class SaveAIProvider(BaseModel):
+    provider: str = Field(max_length=50)  # "ollama" or "freellmapi"
+    model: Optional[str] = Field(default=None, max_length=100)
+    api_endpoint: Optional[str] = Field(default=None, max_length=200)
+    api_key: Optional[str] = Field(default=None, max_length=500)
+
+
+class TestAIConnection(BaseModel):
+    provider: str = Field(max_length=50)  # "ollama" or "freellmapi"
+    model: str = Field(max_length=100)
+
+
 class SecretEntry(BaseModel):
     key: str
     encrypted_value: str
@@ -484,6 +496,135 @@ def toggle_employee(employee_id: int, current: dict = Depends(admin_required)):
 
 
 @app.post("/api/employees")
+
+
+@app.post("/api/ai/provider")
+def set_ai_provider(body: SaveAIProvider, current: dict = Depends(admin_required)):
+    """Set the active AI provider and its configuration.
+
+    Stores provider, model, endpoint and (optionally) API key using Fernet
+    encryption. Only available to administrators.
+    """
+    ip = client_ip(request)
+    # Persist provider identifier (unencrypted, for quick lookup)
+    with store.db() as con:
+        con.execute(
+            "INSERT OR REPLACE INTO system_meta(key, value) VALUES(?, ?)",
+            ("active_ai_provider", body.provider),
+        )
+    # Persist provider-specific config (encrypted)
+    config_key = f"ai_provider_{body.provider}"
+    if body.api_key:
+        encrypted_key = security.encrypt(body.api_key)
+    else:
+        encrypted_key = security.encrypt("")
+    with store.db() as con:
+        con.execute(
+            "INSERT OR REPLACE INTO system_meta(key, value) VALUES(?, ?)",
+            (config_key, encrypted_key),
+        )
+    if body.model:
+        with store.db() as con:
+            con.execute(
+                "INSERT OR REPLACE INTO system_meta(key, value) VALUES(?, ?)",
+                (f"{config_key}.model", body.model),
+            )
+    if body.api_endpoint:
+        with store.db() as con:
+            con.execute(
+                "INSERT OR REPLACE INTO system_meta(key, value) VALUES(?, ?)",
+                (f"{config_key}.endpoint", body.api_endpoint),
+            )
+    audit("ai_provider_set", ip)
+    return {"status": "ok", "provider": body.provider}
+
+
+@app.get("/api/ai/provider")
+def get_ai_provider(current: dict = Depends(admin_required)):
+    """Return the active AI provider and its (masked) configuration."""
+    with store.db() as con:
+        row = con.execute("SELECT key, value FROM system_meta WHERE key=?", ("active_ai_provider",)).fetchone()
+    provider = row["value"] if row else None
+    # Return masked key status (never reveal encrypted value)
+    config_key = f"ai_provider_{provider}" if provider else None
+    key_configured = False
+    if config_key:
+        with store.db() as con:
+            krow = con.execute("SELECT value FROM system_meta WHERE key=?", (config_key,)).fetchone()
+            key_configured = krow is not None and krow["value"] != ""
+    return {
+        "active_provider": provider,
+        "key_configured": key_configured,
+        "model": None,
+    }
+
+
+@app.post("/api/ai/test-connection")
+def test_ai_connection(body: TestAIConnection, request: Request, current: dict = Depends(admin_required)):
+    """Test the connection to the selected AI provider.
+
+    Ollama: sends a simple chat completion against localhost:11434
+    with think=false disabled.
+    FreeLLMAPI: placeholder \u2014 endpoint/model/key stored in config.
+    """
+    ip = client_ip(request)
+    provider = body.provider
+    model = body.model
+
+    if provider == "ollama":
+        # Ollama connection test
+        try:
+            import urllib.request
+            import json
+            payload = json.dumps({
+                "model": model,
+                "messages": [{"role": "user", "content": "Hello"}],
+                "stream": False,
+                "options": {"think": False},
+            }).encode()
+            req = urllib.request.Request(
+                f"http://localhost:11434/api/chat",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode())
+                return {
+                    "success": True,
+                    "message": "Ollama connection successful",
+                    "response": data,
+                }
+        except Exception as e:
+            return {"success": False, "message": f"Ollama connection failed: {str(e)}"}
+
+    elif provider == "freellmapi":
+        # FreeLLMAPI: check stored config and do a HEAD reachability check
+        config_key = f"ai_provider_freellmapi"
+        with store.db() as con:
+            row = con.execute("SELECT value FROM system_meta WHERE key=?", (config_key,)).fetchone()
+            encrypted_key = row["value"] if row else None
+        api_key = security.decrypt(encrypted_key) if encrypted_key else None
+        endpoint = None
+        with store.db() as con:
+            row = con.execute("SELECT value FROM system_meta WHERE key=? AND key LIKE '%.endpoint'", (config_key,)).fetchone()
+            if row:
+                endpoint = row["value"]
+        if not api_key or not endpoint:
+            return {
+                "success": False,
+                "message": "FreeLLMAPI not configured \u2014 set API endpoint and key first",
+            }
+        # Minimal reachability check (HEAD)
+        try:
+            import urllib.request
+            req = urllib.request.Request(endpoint, method="HEAD", headers={"Authorization": f"Bearer {api_key}"}, timeout=10)
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return {"success": True, "message": "FreeLLMAPI reachable"}
+        except Exception as e:
+            return {"success": False, "message": f"FreeLLMAPI reachability check failed: {str(e)}"}
+
+    return {"success": False, "message": f"Unknown provider: {provider}"}
+
 def create_employee(body: EmployeeCreate, current: dict = Depends(admin_required)):
     """Create new employee. Admin only."""
     with store.db() as con:

@@ -67,13 +67,23 @@ const [employees, setEmployees] = useState<Employee[]>([]);
 
   useEffect(() => {
     if (user) call("secrets").then((d) => {
+      // Start with all secrets as "not set"
       const mapped: Record<SecretKey, string | null> = {
-        gmailAddress: null,
-        gmailAppPassword: null,
-        aiApiKey: null,
+        gmailAddress: "(not set)",
+        gmailAppPassword: "(not set)",
+        aiApiKey: "(not set)",
       };
+      // Update status based on backend response
       for (const s of d.secrets) {
-        if (s.key in mapped) mapped[s.key] = s.configured ? "(saved)" : null;
+        if (s.key in mapped) {
+          // Backend returns configured: True for any secret in DB
+          // Show "(saved)" only if the backend says it's configured
+          if (s.configured) {
+            mapped[s.key] = "(saved)";
+          } else {
+            mapped[s.key] = "(not set)";
+          }
+        }
       }
       setSecrets(mapped);
     }).catch((e) => setMessage(e.message));
