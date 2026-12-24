@@ -5,7 +5,7 @@ import hmac
 import os
 import secrets
 import time
-from typing import Literal
+from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
@@ -102,6 +102,11 @@ class Login(BaseModel):
 class SaveSecret(BaseModel):
     key: str = Field(max_length=100)
     value: str = Field(max_length=500)
+    current_password: Optional[str] = Field(default=None, max_length=200)
+
+
+class TestConnection(BaseModel):
+    type: str = Field(max_length=20)  # "imap" or "smtp"
 
 
 class SecretEntry(BaseModel):
@@ -161,14 +166,77 @@ def audit_log(current: dict = Depends(session)):
 
 
 @app.post("/api/secrets")
-def save_secret(body: SaveSecret, current: dict = Depends(admin_required)):
+def save_secret(body: SaveSecret, request: Request, current: dict = Depends(admin_required)):
+    # Require password confirmation when replacing an existing secret
+    with store.db() as con:
+        existing = con.execute("SELECT key FROM secrets WHERE key=?", (body.key,)).fetchone()
+    if existing:
+        if not body.current_password:
+            raise HTTPException(400, "Password confirmation required to replace existing secret")
+        with store.db() as con:
+            admin = con.execute("SELECT * FROM admin WHERE id=1").fetchone()
+        if not security.check_password(admin["password_hash"], body.current_password):
+            store.audit("secret_replace_failed", client_ip(request))
+            raise HTTPException(403, "Invalid password confirmation")
     encrypted = security.encrypt(body.value)
     with store.db() as con:
-        # Upsert: delete existing key, then insert new value
         con.execute("DELETE FROM secrets WHERE key=?", (body.key,))
         con.execute("INSERT INTO secrets VALUES(?,?)", (body.key, encrypted))
     store.audit("secret_saved", client_ip(request))
     return {"status": "saved"}
+
+
+def _test_connection(conn_type: str, current: dict):
+    """Test IMAP or SMTP connection using saved Gmail credentials."""
+    import base64
+    import imaplib
+    import smtplib
+    import socket
+
+    # Retrieve credentials from database
+    with store.db() as con:
+        rows = con.execute("SELECT key, encrypted_value FROM secrets").fetchall()
+
+    creds = {}
+    for row in rows:
+        key = row["key"]
+        encrypted = base64.b64decode(row["encrypted_value"])
+        try:
+            creds[key] = security.decrypt(encrypted)
+        except Exception:
+            pass
+
+    gmail_address = creds.get("gmailAddress", "")
+    gmail_password = creds.get("gmailAppPassword", "")
+
+    if not gmail_address or not gmail_password:
+        return {"success": False, "message": "Gmail address and app password not configured"}
+
+    try:
+        if conn_type == "imap":
+            mail = imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=15)
+            mail.login(gmail_address, gmail_password)
+            mail.logout()
+            return {"success": True, "message": "IMAP connection successful"}
+        elif conn_type == "smtp":
+            server = smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15)
+            server.login(gmail_address, gmail_password)
+            server.quit()
+            return {"success": True, "message": "SMTP connection successful"}
+    except Exception as e:
+        return {"success": False, "message": f"Connection failed: {str(e)}"}
+
+    return {"success": False, "message": "Unknown connection type"}
+
+
+@app.post("/api/test-imap")
+def test_imap(body: TestConnection, current: dict = Depends(admin_required)):
+    return _test_connection("imap", current)
+
+
+@app.post("/api/test-smtp")
+def test_smtp(body: TestConnection, current: dict = Depends(admin_required)):
+    return _test_connection("smtp", current)
 
 
 @app.get("/api/secrets")

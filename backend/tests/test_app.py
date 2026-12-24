@@ -146,3 +146,76 @@ def test_attempts_outside_window_no_longer_count(admin, clock):
     # Now a new login attempt from the same IP should succeed because the window slid.
     # Use the correct password (PASSWORD) since "wrong" would fail auth but not rate limit.
     assert login(c, password=PASSWORD).status_code == 200
+
+
+def test_password_confirmation_required_to_replace_secret(admin):
+    """Replacing an existing secret requires current_password."""
+    c = client()
+    r = login(c)
+    csrf = r.json()["csrf"]
+    headers = {"x-csrf-token": csrf}
+    # First save a secret (new key, no password needed)
+    r = c.post("/api/secrets", json={"key": "testKey", "value": "testValue"}, headers=headers)
+    assert r.status_code == 200
+    # Replacing without password should fail
+    r = c.post("/api/secrets", json={"key": "testKey", "value": "newValue"}, headers=headers)
+    assert r.status_code == 400
+    assert "Password confirmation required" in r.json()["detail"]
+
+
+def test_wrong_password_confirmation_rejected(admin):
+    """Wrong current_password should be rejected when replacing a secret."""
+    c = client()
+    r = login(c)
+    csrf = r.json()["csrf"]
+    headers = {"x-csrf-token": csrf}
+    # First save a secret
+    c.post("/api/secrets", json={"key": "testKey2", "value": "testValue2"}, headers=headers)
+    # Replacing with wrong password should fail
+    r = c.post("/api/secrets", json={
+        "key": "testKey2",
+        "value": "newValue2",
+        "current_password": "wrongPassword",
+    }, headers=headers)
+    assert r.status_code == 403
+
+
+def test_correct_password_confirmation_allows_replace(admin):
+    """Correct current_password should allow replacing a secret."""
+    c = client()
+    r = login(c)
+    csrf = r.json()["csrf"]
+    headers = {"x-csrf-token": csrf}
+    # First save a secret
+    c.post("/api/secrets", json={"key": "testKey3", "value": "testValue3"}, headers=headers)
+    # Replacing with correct password should succeed
+    r = c.post("/api/secrets", json={
+        "key": "testKey3",
+        "value": "newValue3",
+        "current_password": PASSWORD,
+    }, headers=headers)
+    assert r.status_code == 200
+
+
+def test_imap_connection_not_configured(admin):
+    """IMAP test should return error when Gmail credentials not configured."""
+    c = client()
+    r = login(c)
+    csrf = r.json()["csrf"]
+    headers = {"x-csrf-token": csrf}
+    r = c.post("/api/test-imap", json={"type": "imap"}, headers=headers)
+    assert r.status_code == 200
+    assert r.json()["success"] is False
+    assert "not configured" in r.json()["message"]
+
+
+def test_smtp_connection_not_configured(admin):
+    """SMTP test should return error when Gmail credentials not configured."""
+    c = client()
+    r = login(c)
+    csrf = r.json()["csrf"]
+    headers = {"x-csrf-token": csrf}
+    r = c.post("/api/test-smtp", json={"type": "smtp"}, headers=headers)
+    assert r.status_code == 200
+    assert r.json()["success"] is False
+    assert "not configured" in r.json()["message"]

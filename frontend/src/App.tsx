@@ -4,7 +4,7 @@ import { call } from "./api";
 
 type User = { username: string; csrf: string };
 type Entry = { ts: number; event: string; ip: string };
-type SecretKey = "gmailAppPassword" | "aiApiKey";
+type SecretKey = "gmailAddress" | "gmailAppPassword" | "aiApiKey";
 type NavItem = { id: string; label: string; hint?: string };
 
 export function App() {
@@ -13,9 +13,12 @@ export function App() {
   const [form, setForm] = useState({ username: "", password: "" });
   const [message, setMessage] = useState("");
   const [secrets, setSecrets] = useState<Record<SecretKey, string | null>>({
+    gmailAddress: null,
     gmailAppPassword: null,
     aiApiKey: null,
   });
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [testResults, setTestResults] = useState<Record<string, { success: boolean; message: string } | null>>({});
   const [saving, setSaving] = useState(false);
   const [nav, setNav] = useState<NavItem>("activity");
 
@@ -30,6 +33,7 @@ export function App() {
   useEffect(() => {
     if (user) call("secrets").then((d) => {
       const mapped: Record<SecretKey, string | null> = {
+        gmailAddress: null,
         gmailAppPassword: null,
         aiApiKey: null,
       };
@@ -59,7 +63,7 @@ export function App() {
       await call("logout", { method: "POST", headers: { "x-csrf-token": user!.csrf } });
       setUser(null);
       setEntries([]);
-      setSecrets({ gmailAppPassword: null, aiApiKey: null });
+      setSecrets({ gmailAddress: null, gmailAppPassword: null, aiApiKey: null });
       setNav("activity");
     } catch (e) {
       setMessage((e as Error).message);
@@ -109,18 +113,69 @@ export function App() {
   const saveSecret = async (key: SecretKey, value: string) => {
     setSaving(true);
     try {
+      const body: Record<string, unknown> = { key, value };
+      // Require password confirmation when replacing an existing secret
+      if (secrets[key] !== null) {
+        if (!confirmPassword) {
+          setMessage("Password confirmation required to replace existing secret.");
+          setSaving(false);
+          return;
+        }
+        body.current_password = confirmPassword;
+      }
       await call("secrets", {
         method: "POST",
         headers: {
           "content-type": "application/json",
           "x-csrf-token": user!.csrf,
         },
-        body: JSON.stringify({ key, value }),
+        body: JSON.stringify(body),
       });
       setSecrets({ ...secrets, [key]: "(saved)" });
-      setMessage(` ${key.replace("gmailAppPassword", "Gmail app password").replace("aiApiKey", "AI API key")} saved`);
+      setConfirmPassword("");
+      setMessage(` ${key.replace("gmailAddress", "Gmail address").replace("gmailAppPassword", "Gmail app password").replace("aiApiKey", "AI API key")} saved`);
     } catch (e) {
       setMessage((e as Error).message);
+    }
+    setSaving(false);
+  };
+
+  const testImap = async () => {
+    setSaving(true);
+    try {
+      const result = await call("test-imap", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-csrf-token": user!.csrf,
+        },
+        body: JSON.stringify({ type: "imap" }),
+      });
+      setTestResults({ ...testResults, imap: result });
+      setMessage(result.success ? "IMAP connection successful" : "IMAP connection failed: " + result.message);
+    } catch (e) {
+      setTestResults({ ...testResults, imap: { success: false, message: (e as Error).message } });
+      setMessage("IMAP connection failed: " + (e as Error).message);
+    }
+    setSaving(false);
+  };
+
+  const testSmtp = async () => {
+    setSaving(true);
+    try {
+      const result = await call("test-smtp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-csrf-token": user!.csrf,
+        },
+        body: JSON.stringify({ type: "smtp" }),
+      });
+      setTestResults({ ...testResults, smtp: result });
+      setMessage(result.success ? "SMTP connection successful" : "SMTP connection failed: " + result.message);
+    } catch (e) {
+      setTestResults({ ...testResults, smtp: { success: false, message: (e as Error).message } });
+      setMessage("SMTP connection failed: " + (e as Error).message);
     }
     setSaving(false);
   };
@@ -176,52 +231,158 @@ export function App() {
               <p style={{ fontSize: 14, color: " #666" }}>
                 Values are encrypted with Fernet. Never stored in plaintext.
               </p>
-              {secrets.gmailAppPassword !== null ? (
-                <p>
-                  Gmail app password: <span style={{ color: "green" }}>{secrets.gmailAppPassword}</span>
-                  <button
-                    onClick={() => saveSecret("gmailAppPassword", "")}
-                    style={{ marginLeft: "8px", background: "none", border: "none" }}
-                    title="Clear"
-                  >
-                    Clear
-                  </button>
-                </p>
-              ) : (
-                <p>
-                  Gmail app password: <span style={{ color: "transparent" }}>(not set)</span>
-                  <button
-                    onClick={() => saveSecret("gmailAppPassword", "test-gmail-app-password")}
-                    style={{ marginLeft: "8px" }}
-                    title="Set test"
-                  >
-                    Set test
-                  </button>
-                </p>
-              )}
-              {secrets.aiApiKey !== null ? (
-                <p>
-                  AI API key: <span style={{ color: "green" }}>{secrets.aiApiKey}</span>
-                  <button
-                    onClick={() => saveSecret("aiApiKey", "")}
-                    style={{ marginLeft: "8px", background: "none", border: "none" }}
-                    title="Clear"
-                  >
-                    Clear
-                  </button>
-                </p>
-              ) : (
-                <p>
-                  AI API key: <span style={{ color: "transparent" }}> (not set)</span>
-                  <button
-                    onClick={() => saveSecret("aiApiKey", "test-ai-key")}
-                    style={{ marginLeft: "8px" }}
-                    title="Set test"
-                  >
-                    Set test
-                  </button>
-                </p>
-              )}
+              <p>
+                <label>Gmail address</label><br />
+                {secrets.gmailAddress !== null ? (
+                  <span>
+                    <span style={{ color: "green" }}>{secrets.gmailAddress}</span>
+                    <button
+                      onClick={() => saveSecret("gmailAddress", "")}
+                      style={{ marginLeft: "8px", background: "none", border: "none" }}
+                      title="Clear"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ) : (
+                  <>
+                    <input
+                      type="text"
+                      value=""
+                      onChange={(e) => setSecrets({ ...secrets, gmailAddress: e.target.value })}
+                      placeholder="Enter Gmail address"
+                    />
+                    <button
+                      onClick={() => saveSecret("gmailAddress", secrets.gmailAddress || "")}
+                      style={{ marginLeft: "8px" }}
+                      title="Save"
+                    >
+                      Save
+                    </button>
+                  </>
+                )}
+              </p>
+              <p>
+                <label>Gmail app password</label><br />
+                {secrets.gmailAppPassword !== null ? (
+                  <span>
+                    <span style={{ color: "green" }}>{secrets.gmailAppPassword}</span>
+                    <button
+                      onClick={() => saveSecret("gmailAppPassword", "")}
+                      style={{ marginLeft: "8px", background: "none", border: "none" }}
+                      title="Clear"
+                    >
+                      Clear
+                    </button>
+                  </span>
+                ) : (
+                  <>
+                    <input
+                      type="password"
+                      value=""
+                      onChange={(e) => setSecrets({ ...secrets, gmailAppPassword: e.target.value })}
+                      placeholder="Enter app password"
+                    />
+                    <button
+                      onClick={() => saveSecret("gmailAppPassword", secrets.gmailAppPassword || "")}
+                      style={{ marginLeft: "8px" }}
+                      title="Save"
+                    >
+                      Save
+                    </button>
+                  </>
+                )}
+                {secrets.gmailAppPassword !== null && (
+                  <>
+                    <p style={{ marginTop: "6px", marginBottom: "6px" }}>
+                      <label>Confirm password to replace:</label><br />
+                      <input
+                        type="password"
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Admin password"
+                      />
+                    </p>
+                    <div style={{ display: "flex", gap: "8px" }}>
+                      <button
+                        onClick={testImap}
+                        disabled={saving}
+                        style={{ marginRight: "8px" }}
+                      >
+                        Test IMAP
+                      </button>
+                      <button
+                        onClick={testSmtp}
+                        disabled={saving}
+                      >
+                        Test SMTP
+                      </button>
+                    </div>
+                    {testResults.imap && (
+                      <p
+                        style={{
+                          marginTop: "6px",
+                          color: testResults.imap.success ? "green" : "red",
+                        }}
+                      >
+                        IMAP: {testResults.imap.message}
+                      </p>
+                    )}
+                    {testResults.smtp && (
+                      <p
+                        style={{
+                          marginTop: "6px",
+                          color: testResults.smtp.success ? "green" : "red",
+                        }}
+                      >
+                        SMTP: {testResults.smtp.message}
+                      </p>
+                    )}
+                  </>
+                )}
+              </p>
+              <p>
+                <label>AI API key</label><br />
+                {secrets.aiApiKey !== null ? (
+                  <span>
+                    <span style={{ color: "green" }}>{secrets.aiApiKey}</span>
+                    <button
+                      onClick={() => saveSecret("aiApiKey", "")}
+                      style={{ marginLeft: "8px", background: "none", border: "none" }}
+                      title="Clear"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ) : (
+                  <>
+                    <input
+                      type="password"
+                      value=""
+                      onChange={(e) => setSecrets({ ...secrets, aiApiKey: e.target.value })}
+                      placeholder="Enter API key"
+                    />
+                    <button
+                      onClick={() => saveSecret("aiApiKey", secrets.aiApiKey || "")}
+                      style={{ marginLeft: "8px" }}
+                      title="Save"
+                    >
+                      Save
+                    </button>
+                  </>
+                )}
+                {secrets.aiApiKey !== null && (
+                  <p style={{ marginTop: "6px", marginBottom: "6px" }}>
+                    <label>Confirm password to replace:</label><br />
+                    <input
+                      type="password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Admin password"
+                    />
+                  </p>
+                )}
+              </p>
               {saving && <p>Saving secret&hellip;</p>}
             </>
           ) : nav === "settings" ? (
@@ -234,6 +395,7 @@ export function App() {
               </p>
               <p>
                 Currently configured secrets:<br />
+                <strong>Gmail address:</strong> {secrets.gmailAddress !== null ? secrets.gmailAddress : "(not set)"}<br />
                 <strong>Gmail app password:</strong> {secrets.gmailAppPassword !== null ? secrets.gmailAppPassword : "(not set)"}<br />
                 <strong>AI API key:</strong> {secrets.aiApiKey !== null ? secrets.aiApiKey : "(not set)"}
               </p>
