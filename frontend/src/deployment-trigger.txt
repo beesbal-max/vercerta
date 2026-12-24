@@ -1,1 +1,1 @@
-redeploy-2026-12-24-sessions-fix
+redeploy-2026-12-24-credentials-fix
