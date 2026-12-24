@@ -7,6 +7,14 @@ type Entry = { ts: number; event: string; ip: string };
 type SecretKey = "gmailAddress" | "gmailAppPassword" | "aiApiKey";
 type SecretEntry = { key: string; configured: boolean };
 type SessionEntry = { reference: number; created: number; last_seen: number };
+type Employee = {
+  id: number;
+  username: string;
+  full_name: string;
+  role: string;
+  is_active: boolean;
+  created_at: number;
+};
 type OverviewMetrics = {
   backend: string;
   database: string;
@@ -21,8 +29,8 @@ type NavItem = { id: string; label: string; hint?: string; planned?: boolean };
 
 const NAV_ITEMS: NavItem[] = [
   { id: "overview", label: "Overview" },
-  { id: "employees", label: "Employees", planned: true },
-  { id: "activity", label: "Activity" },
+  { id: "employees", label: "Employees" },
+  { id: "activity", label: "Employee Activity", planned: true },
   { id: "roles", label: "Roles & Permissions", planned: true },
   { id: "secrets", label: "Secrets & Integrations" },
   { id: "settings", label: "Settings" },
@@ -47,6 +55,7 @@ export function App() {
   const [sessions, setSessions] = useState<SessionEntry[]>([]);
   const [metricsLoading, setMetricsLoading] = useState(false);
   const [sessionsLoading, setSessionsLoading] = useState(false);
+const [employees, setEmployees] = useState<Employee[]>([]);
 
   useEffect(() => {
     call("me").then(setUser).catch(() => {});
@@ -640,6 +649,144 @@ export function App() {
               <p>
                 Use the Secret management section above to save or clear encrypted values.
               </p>
+            </>
+          ) : nav === "employees" ? (
+            <>
+              <h2 style={{ fontSize: 18, fontWeight: 600, color: "#0f172a", marginBottom: 12 }}>Manage Employees</h2>
+              <p style={{ fontSize: 12, color: "#64748b", marginBottom: 12 }}>
+                Administer employee accounts, roles, and permissions.
+              </p>
+              <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: 8, padding: 24, maxHeight: 400, overflow: "auto" }}>
+                {employees.length === 0 ? (
+                  <p style={{ margin: 8, color: "#64748b" }}>No employees yet. <a href="#/" style={{ color: "#3b82f6" }}>Add your first employee</a> using the admin login.</p>
+                ) : (
+                  <div style={{ marginBottom: 24 }}>
+                    <h3 style={{ fontSize: 14, fontWeight: 600, color: "#0f172a", marginBottom: 8 }}>Employee List</h3>
+                    <div style={{ marginBottom: 12 }}>
+                      <input
+                        type="text"
+                        placeholder="Search employees..."
+                        style={{
+                          padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13,
+                          width: "500px", marginRight: 8
+                        }}
+                      />
+                      <select
+                        style={{
+                          padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13,
+                          width: "200px", marginRight: 8
+                        }}
+                      >
+                        <option value="all">All</option>
+                        <option value="active">Active only</option>
+                        <option value="inactive">Inactive only</option>
+                      </select>
+                    </div>
+                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                      <thead>
+                        <tr style={{ textAlign: "left", background: "#f1f5f9" }}>
+                          <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>Name</th>
+                          <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>Role</th>
+                          <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>Status</th>
+                          <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {employees.map((emp, i) => (
+                          <tr key={i} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                            <td style={{ padding: 10, color: "#334155" }}>
+                              <strong>{emp.full_name || emp.username}</strong>{' '}
+                              {emp.is_active && <span style={{ color: "#10b981", fontSize: 12, marginLeft: 4 }}>Active</span>}
+                              {!emp.is_active && <span style={{ color: "#f87171", fontSize: 12, marginLeft: 4 }}>Inactive</span>}
+                            </td>
+                            <td style={{ padding: 10, color: "#334155" }}>{emp.role}</td>
+                            <td style={{ padding: 10, color: "#334155" }}>
+                              {emp.is_active ? 'Online' : 'Offline'}
+                            </td>
+                            <td style={{ padding: 10, color: "#334155" }}>
+                              <div style={{ display: "flex", gap: 4 }}>
+                                <button
+                                  onClick={() => window.open(`/edit-employee/${emp.id}`, '_blank')}
+                                  style={{ padding: 4, background: "#6b7280", color: "#fff", border: "none", borderRadius: 4, fontSize: 12, cursor: "pointer" }}
+                                  title="Edit"
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  onClick={() => window.open(`/revoke-sessions/${emp.id}`, '_blank')}
+                                  style={{ padding: 4, background: "#ef4444", color: "#fff", border: "none", borderRadius: 4, fontSize: 12, cursor: "pointer" }}
+                                  title="Revoke Sessions"
+                                >
+                                  Revoke
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <div style={{ marginTop: 24, paddingTop: 12, borderTop: "1px solid #e2e8f0" }}>
+                  <h3 style={{ fontSize: 14, fontWeight: 600, color: "#0f172a", marginBottom: 8 }}>Add New Employee</h3>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const formData = new FormData(form);
+                      const data = Object.fromEntries(formData.entries());
+                      // TODO: Call API to create employee
+                      alert(`Employee ${data.username} would be created`);
+                      form.reset();
+                    }}
+                  >
+                    <div style={{ marginBottom: 12 }}>
+                      <label style={{ display: "block", marginBottom: 4, fontSize: 13 }}>Username</label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="username"
+                        style={{ padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13, width: "100%" }}
+                      />
+                    </div>
+                    <div style={{ marginBottom: 12 }}>
+                      <label style={{ display: "block", marginBottom: 4, fontSize: 13 }}>Full Name</label>
+                      <input
+                        type="text"
+                        placeholder="Full name"
+                        style={{ padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13, width: "100%" }}
+                      />
+                    </div>
+                    <div style={{ marginBottom: 12 }}>
+                      <label style={{ display: "block", marginBottom: 4, fontSize: 13 }}>Role</label>
+                      <select
+                        style={{ padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13, width: "100%" }}
+                      >
+                        <option value="employee">employee</option>
+                        <option value="manager">manager</option>
+                      </select>
+                    </div>
+                    <div style={{ marginBottom: 12, display: "flex", justifyContent: "flex-end" }}>
+                      <button
+                        type="submit"
+                        style={{
+                          marginLeft: 8, padding: 6, background: "#3b82f6", color: "#fff", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 13
+                        }}
+                      >
+                        Create Employee
+                      </button>
+                      <button
+                        type="button"
+                        style={{
+                          padding: 6, background: "#6b7280", color: "#fff", border: "none", borderRadius: 4, fontSize: 13, cursor: "pointer"
+                        }}
+                        onClick={form.reset}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
             </>
           ) : (
             <>

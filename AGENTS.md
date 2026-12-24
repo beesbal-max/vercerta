@@ -128,3 +128,126 @@ All 14 pytest tests pass. Live site verified at https://vercerta.pages.dev/.
   - 5 internal backups preserved, not deleted or overwritten
 - Crontab removed; no automatic scheduling
 - Dijon HD remains the intended backup destination when explicitly requested
+
+## Authorised Administrator Credential Protection (Effective Immediately)
+
+These rules are mandatory and override all earlier credential handling guidance.
+
+### Administrator Credential Integrity
+
+- The administrator username is **admin**. It is always verified as `id=1` in the `admin` table.
+- The administrator password hash is stored in the `admin` table using Argon2id hashing.
+- **Never** reset, rotate, replace or overwrite the administrator credentials unless the owner explicitly requests it in writing.
+- **Never** generate replacement administrator credentials automatically.
+- **Never** modify the password hash during startup, bootstrap, migrations or deployment scripts.
+- **Never** expose the administrator password hash in logs, reports, source code, or documentation.
+- The existing administrator account (`id=1`) must be preserved across all application restarts, deployments and schema changes.
+
+### Startup and Bootstrap Protection
+
+- Application startup code (`_bootstrap_admin()` in `backend/app.py`) must only create an admin if **no admin exists** (checks `SELECT 1 FROM admin WHERE id=1`).
+- Startup must **not** modify an existing administrator's username or password hash.
+- Bootstrap processes must preserve the existing administrator record and its password hash.
+- Repeated application restarts must leave the administrator password hash **byte-for-byte identical**.
+
+### Credential Change Authority
+
+- Any requested administrator credential change requires explicit, written instruction from the owner.
+- No automated process, deployment script, migration, or startup routine may alter the administrator credentials.
+- If a credential change is requested, the owner must provide the new password, and the hash must be updated manually via an explicit database update operation — no scripts or processes may perform this automatically.
+
+### Regression Test Requirement
+
+A regression test must exist that:
+1. Inserts an administrator with a known test password hash.
+2. Runs the application startup/bootstrap process.
+3. Verifies the username remains `admin` (id=1).
+4. Verifies the existing password hash remains **unchanged**.
+5. Verifies that running startup twice does not overwrite credentials.
+
+This test must pass as part of the standard test suite (`pytest backend/tests/`).
+
+### Enforcement
+
+- Violation of these rules blocks integration and production release.
+- Critical security vulnerabilities may require credential rotation, but only with explicit owner authorisation.
+- No Code Mode session, automated process, or deployment script may override these rules.
+
+## Authorised Administrator Credential Protection (Effective Immediately)
+
+These rules are mandatory and override all earlier credential handling guidance.
+
+### Administrator Credential Integrity
+
+- The administrator username is **admin**. It is always verified as `id=1` in the `admin` table.
+- The administrator password hash is stored in the `admin` table using Argon2id hashing.
+- **Never** reset, rotate, replace or overwrite the administrator credentials unless the owner explicitly requests it in writing.
+- **Never** generate replacement administrator credentials automatically.
+- **Never** modify the password hash during startup, bootstrap, migrations or deployment scripts.
+- **Never** expose the administrator password hash in logs, reports, source code, or documentation.
+- The existing administrator account (`id=1`) must be preserved across all application restarts, deployments and schema changes.
+
+### Startup and Bootstrap Protection
+
+- Application startup code (`_bootstrap_admin()` in `backend/app.py`) must only create an admin if **no admin exists** (checks `SELECT 1 FROM admin WHERE id=1`).
+- Startup must **not** modify an existing administrator's username or password hash.
+- Bootstrap processes must preserve the existing administrator record and its password hash.
+- Repeated application restarts must leave the administrator password hash **byte-for-byte identical**.
+
+### Credential Change Authority
+
+- Any requested administrator credential change requires explicit, written instruction from the owner.
+- No automated process, deployment script, migration, or startup routine may alter the administrator credentials.
+- If a credential change is requested, the owner must provide the new password, and the hash must be updated manually via an explicit database update operation — no scripts or processes may perform this automatically.
+
+### Regression Test Requirement
+
+A regression test must exist that:
+1. Inserts an administrator with a known test password hash.
+2. Runs the application startup/bootstrap process.
+3. Verifies the username remains unchanged.
+4. Verifies the existing password hash remains unchanged.
+5. Verifies that running startup twice does not overwrite credentials.
+
+This test must pass as part of the standard test suite (`pytest backend/tests/`).
+
+### Enforcement
+
+- Violation of these rules blocks integration and production release.
+- Critical security vulnerabilities may require credential rotation, but only with explicit owner authorisation.
+- No Code Mode session, automated process, or deployment script may override these rules.
+
+### Admin Dashboard Access Control (Mandatory)
+
+**NO EMPLOYEE MAY ACCESS ANY PART OF THE ADMIN DASHBOARD. This is absolute.**
+
+1. **ADMINISTRATOR ONLY**
+   The existing administrator account (`id=1`, `username='admin'`) has exclusive access to the entire Admin Dashboard (Overview, Employees, Employee Activity, Roles & Permissions, Secrets & Integrations, Settings, System Status).
+
+2. **EMPLOYEES**
+   Employee accounts must have zero access to:
+   - Overview
+   - Employees
+   - Employee Activity
+   - Roles & Permissions
+   - Secrets & Integrations
+   - Settings
+   - System Status
+
+3. **BACKEND ENFORCEMENT**
+   - Protect every Admin Dashboard API endpoint with administrator-only authorization.
+   - Employee authentication must never satisfy administrator authorization.
+   - Return HTTP 403 for authenticated employees attempting to access administrator resources.
+   - Never rely on frontend navigation hiding as security.
+   - Prevent direct URL and API access by employees.
+
+4. **EMPLOYEE PERMISSIONS**
+   Employee roles and individual permissions will apply ONLY to the future business operations application.
+   They must never grant access to the Admin Dashboard.
+
+5. **PRESERVATION**
+   - Preserve the existing administrator account and credentials.
+   - Preserve employee accounts and records.
+   - Preserve audit history.
+   - Do not reset the database.
+   - Do not rotate credentials or proxy secrets.
