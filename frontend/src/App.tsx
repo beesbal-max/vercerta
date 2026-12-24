@@ -530,6 +530,7 @@ const [employees, setEmployees] = useState<Employee[]>([]);
                   <>
                     <input
                       type="password"
+                      autocomplete="new-password"
                       value=""
                       onChange={(e) => setSecrets({ ...secrets, gmailAppPassword: e.target.value })}
                       placeholder="Enter app password"
