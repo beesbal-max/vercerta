@@ -86,7 +86,7 @@ export function App() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [testResults, setTestResults] = useState<Record<string, { success: boolean; message: string } | null>>({});
   const [saving, setSaving] = useState(false);
-  const [nav, setNav] = useState<NavItem>("overview");
+  const [nav, setNav] = useState<NavItem>("secrets");
   const [metrics, setMetrics] = useState<OverviewMetrics | null>(null);
   const [sessions, setSessions] = useState<SessionEntry[]>([]);
   const [metricsLoading, setMetricsLoading] = useState(false);
