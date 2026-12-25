@@ -892,7 +892,7 @@ class EmailAccount(BaseModel):
 def list_email_accounts(current: dict = Depends(admin_required)):
     """List all email accounts. Admin only."""
     with store.db() as con:
-        rows = con.execute("SELECT id, name, email_address, imap_hostname, imap_port, imap_security, smtp_hostname, smtp_port, smtp_security, app_password_encrypted FROM email_accounts").fetchall()
+        rows = con.execute("SELECT id, name, email_address, imap_status, smtp_status, imap_hostname, imap_port, imap_security, smtp_hostname, smtp_port, smtp_security, app_password_encrypted FROM email_accounts").fetchall()
     return {"email_accounts": [dict(row) for row in rows]}
 
 
