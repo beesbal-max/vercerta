@@ -1,6 +1,6 @@
 // Build: nav-features-2026-12-23
 import { useEffect, useState } from "react";
-import { call } from "./api";
+import { call, setCsrfToken, listEmailAccounts, createEmailAccount, updateEmailAccount, deleteEmailAccount, testImapForAccount, testSmtpForAccount, listAiProviders, createAiProvider, updateAiProvider, deleteAiProvider, getSecretsDashboard } from "./api";
 
 type User = { username: string; csrf: string };
 type Entry = { ts: number; event: string; ip: string };
@@ -37,6 +37,42 @@ const NAV_ITEMS: NavItem[] = [
   { id: "system", label: "System Status", planned: true },
 ];
 
+type EmailAccount = {
+  id: number;
+  name: string;
+  email_address: string;
+  imap_hostname: string;
+  imap_port: number;
+  imap_security: string;
+  smtp_hostname: string;
+  smtp_port: number;
+  smtp_security: string;
+  app_password_encrypted: string;
+  is_active: boolean;
+  imap_status: string;
+  smtp_status: string;
+  last_tested: number | null;
+};
+
+type AIProvider = {
+  id: number;
+  name: string;
+  provider: string;
+  model: string | null;
+  api_endpoint: string | null;
+  api_key_configured: boolean;
+  connection_status: string;
+  last_tested: number | null;
+  is_active: boolean;
+  created_at: number;
+};
+
+type DashboardSummary = {
+  emailAccounts: { total: number; configured: number; working: number; failing: number; untested: number };
+  aiProviders: { total: number; configured: number; working: number; failing: number; untested: number };
+  missingConfigs: string[];
+};
+
 export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [entries, setEntries] = useState<Entry[]>([]);
@@ -57,12 +93,41 @@ export function App() {
   const [sessionsLoading, setSessionsLoading] = useState(false);
 const [employees, setEmployees] = useState<Employee[]>([]);
 
+  // Secrets & Integrations state
+  const [emailAccounts, setEmailAccounts] = useState<EmailAccount[]>([]);
+  const [aiProviders, setAiProviders] = useState<AIProvider[]>([]);
+  const [dashboard, setDashboard] = useState<DashboardSummary | null>(null);
+  const [secretsLoading, setSecretsLoading] = useState(false);
+
+  // Modal state
+  const [showAddAccount, setShowAddAccount] = useState(false);
+  const [showAddProvider, setShowAddProvider] = useState(false);
+  const [editingAccount, setEditingAccount] = useState<EmailAccount | null>(null);
+  const [editingProvider, setEditingProvider] = useState<AIProvider | null>(null);
+  const [deletingAccountId, setDeletingAccountId] = useState<number | null>(null);
+  const [deletingProviderId, setDeletingProviderId] = useState<number | null>(null);
+
+  // Form state
+  const [accountForm, setAccountForm] = useState({
+    name: "", email_address: "", imap_hostname: "imap.gmail.com", imap_port: 993,
+    imap_security: "SSL", smtp_hostname: "smtp.gmail.com", smtp_port: 465,
+    smtp_security: "SSL", app_password: "",
+  });
+  const [providerForm, setProviderForm] = useState({
+    name: "", provider: "ollama", model: "", api_endpoint: "", api_key: "",
+  });
+
   useEffect(() => {
-    call("me").then(setUser).catch(() => {});
+    call("me").then((d) => {
+      if (d && d.username) {
+        setUser(d);
+        setCsrfToken(d.csrf);
+      }
+    }).catch(() => {});
   }, []);
 
   useEffect(() => {
-    if (user) call("audit").then((d) => setEntries(d.entries)).catch((e) => setMessage(e.message));
+    if (user) call("audit").then((d) => setEntries(d.entries || [])).catch((e) => setMessage(e.message));
   }, [user]);
 
   useEffect(() => {
@@ -99,18 +164,31 @@ const [employees, setEmployees] = useState<Employee[]>([]);
   useEffect(() => {
     if (user) {
       setSessionsLoading(true);
-      call("sessions").then((d) => setSessions(d.sessions)).catch((e) => setMessage(e.message)).finally(() => setSessionsLoading(false));
+      call("sessions").then((d) => setSessions(d.sessions || [])).catch((e) => setMessage(e.message)).finally(() => setSessionsLoading(false));
     }
   }, [user]);
+
+  useEffect(() => {
+    if (user && nav === "secrets") {
+      setSecretsLoading(true);
+      Promise.all([
+        listEmailAccounts().then((d: any) => setEmailAccounts(d.email_accounts || [])).catch(() => setEmailAccounts([])),
+        listAiProviders().then((d: any) => setAiProviders(d.providers || [])).catch(() => setAiProviders([])),
+        getSecretsDashboard().then((d: any) => setDashboard(d)).catch(() => setDashboard(null)),
+      ]).finally(() => setSecretsLoading(false));
+    }
+  }, [user, nav]);
 
   const login = async () => {
     setMessage("");
     try {
-      setUser(await call("login", {
+      const userData = await call("login", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(form),
-      }));
+      });
+      setUser(userData);
+      setCsrfToken(userData.csrf);
       setForm({ username: "", password: "" });
     } catch (e) {
       setMessage((e as Error).message);
@@ -120,6 +198,7 @@ const [employees, setEmployees] = useState<Employee[]>([]);
   const logout = async () => {
     try {
       await call("logout", { method: "POST", headers: { "x-csrf-token": user!.csrf } });
+      setCsrfToken(null);
       setUser(null);
       setEntries([]);
       setSecrets({ gmailAddress: null, gmailAppPassword: null, aiApiKey: null });
@@ -213,6 +292,174 @@ const [employees, setEmployees] = useState<Employee[]>([]);
       setMessage("SMTP connection failed: " + (e as Error).message);
     }
     setSaving(false);
+  };
+
+  // --- Secrets & Integrations helper functions ---
+
+  const refreshSecretsData = async () => {
+    setSecretsLoading(true);
+    try {
+      const [e, a, d] = await Promise.all([
+        listEmailAccounts(),
+        listAiProviders(),
+        getSecretsDashboard(),
+      ]);
+      setEmailAccounts(e.email_accounts || []);
+      setAiProviders(a.providers || []);
+      setDashboard(d);
+    } catch (e) {
+      setMessage("Failed to load secrets data: " + (e as Error).message);
+    } finally {
+      setSecretsLoading(false);
+    }
+  };
+
+  const testAccountImap = async (accountId: number) => {
+    setSaving(true);
+    try {
+      const result = await testImapForAccount(accountId);
+      setMessage(result.success ? "IMAP test successful" : "IMAP test failed: " + result.message);
+      await refreshSecretsData();
+    } catch (e) {
+      setMessage("IMAP test failed: " + (e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const testAccountSmtp = async (accountId: number) => {
+    setSaving(true);
+    try {
+      const result = await testSmtpForAccount(accountId);
+      setMessage(result.success ? "SMTP test successful" : "SMTP test failed: " + result.message);
+      await refreshSecretsData();
+    } catch (e) {
+      setMessage("SMTP test failed: " + (e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const testProviderConnection = async (providerId: number) => {
+    setSaving(true);
+    try {
+      // Test via the legacy endpoint using provider name/model
+      const provider = aiProviders.find(p => p.id === providerId);
+      if (!provider) throw new Error("Provider not found");
+      const result = await testAiConnection(provider.provider, provider.model || "");
+      setMessage(result.success ? "Connection test successful" : "Connection test failed: " + result.message);
+      await refreshSecretsData();
+    } catch (e) {
+      setMessage("Connection test failed: " + (e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveAccount = async () => {
+    setSaving(true);
+    try {
+      if (editingAccount) {
+        const updates: any = { ...accountForm };
+        if (updates.app_password === "") delete updates.app_password;
+        await updateEmailAccount(editingAccount.id, updates);
+        setMessage("Email account updated");
+      } else {
+        await createEmailAccount(accountForm);
+        setMessage("Email account created");
+      }
+      setShowAddAccount(false);
+      setEditingAccount(null);
+      setAccountForm({
+        name: "", email_address: "", imap_hostname: "imap.gmail.com", imap_port: 993,
+        imap_security: "SSL", smtp_hostname: "smtp.gmail.com", smtp_port: 465,
+        smtp_security: "SSL", app_password: "",
+      });
+      await refreshSecretsData();
+    } catch (e) {
+      setMessage("Save failed: " + (e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveProvider = async () => {
+    setSaving(true);
+    try {
+      if (editingProvider) {
+        const updates: any = { ...providerForm };
+        if (updates.api_key === "") delete updates.api_key;
+        await updateAiProvider(editingProvider.id, updates);
+        setMessage("AI provider updated");
+      } else {
+        await createAiProvider(providerForm);
+        setMessage("AI provider created");
+      }
+      setShowAddProvider(false);
+      setEditingProvider(null);
+      setProviderForm({ name: "", provider: "ollama", model: "", api_endpoint: "", api_key: "" });
+      await refreshSecretsData();
+    } catch (e) {
+      setMessage("Save failed: " + (e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const confirmDeleteAccount = (id: number) => {
+    setDeletingAccountId(id);
+  };
+
+  const cancelDeleteAccount = () => {
+    setDeletingAccountId(null);
+  };
+
+  const deleteAccountConfirmed = async () => {
+    if (deletingAccountId === null) return;
+    setSaving(true);
+    try {
+      await deleteEmailAccount(deletingAccountId);
+      setMessage("Email account deleted");
+      setDeletingAccountId(null);
+      await refreshSecretsData();
+    } catch (e) {
+      setMessage("Delete failed: " + (e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const confirmDeleteProvider = (id: number) => {
+    setDeletingProviderId(id);
+  };
+
+  const cancelDeleteProvider = () => {
+    setDeletingProviderId(null);
+  };
+
+  const deleteProviderConfirmed = async () => {
+    if (deletingProviderId === null) return;
+    setSaving(true);
+    try {
+      await deleteAiProvider(deletingProviderId);
+      setMessage("AI provider deleted");
+      setDeletingProviderId(null);
+      await refreshSecretsData();
+    } catch (e) {
+      setMessage("Delete failed: " + (e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const statusBadge = (status: string) => {
+    const color = status === "working" ? "#16a34a" : status === "failing" ? "#dc2626" : "#64748b";
+    const label = status === "working" ? "Working" : status === "failing" ? "Failing" : "Untested";
+    return (
+      <span style={{ display: "inline-block", padding: "2px 8px", borderRadius: 12, fontSize: 11, fontWeight: 600, color: "#fff", background: color }}>
+        {label}
+      </span>
+    );
   };
 
   const isPlanned = (item: NavItem) => !!item.planned;
@@ -477,172 +724,462 @@ const [employees, setEmployees] = useState<Employee[]>([]);
           ) :
           nav === "secrets" ? (
             <>
-              <h2 style={{ fontSize: 18, fontWeight: 600, color: "#0f172a", marginBottom: 12 }}>Dashboard secrets</h2>
-              <p style={{ fontSize: 12, color: "#64748b", marginBottom: 12 }}>
-                Values are encrypted with Fernet. Never stored in plaintext.
-              </p>
-              <p>
-                <label style={{ display: "block", marginBottom: 6, fontSize: 13 }}>Gmail address</label><br />
-                {secrets.gmailAddress !== null ? (
-                  <span>
-                    <span style={{ color: "green" }}>{secrets.gmailAddress}</span>
-                    <button
-                      onClick={() => saveSecret("gmailAddress", "")}
-                      style={{ marginLeft: 8, background: "none", border: "none", color: "#64748b", cursor: "pointer" }}
-                      title="Clear"
-                    >
-                      ×
-                    </button>
-                  </span>
-                ) : (
-                  <>
-                    <input
-                      type="text"
-                      value=""
-                      onChange={(e) => setSecrets({ ...secrets, gmailAddress: e.target.value })}
-                      placeholder="Enter Gmail address"
-                      style={{ padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
-                    />
-                    <button
-                      onClick={() => saveSecret("gmailAddress", secrets.gmailAddress || "")}
-                      style={{ marginLeft: 8, padding: 6, background: "#3b82f6", color: "#fff", border: "none", borderRadius: 4, cursor: "pointer" }}
-                      title="Save"
-                    >
-                      Save
-                    </button>
-                  </>
-                )}
-              </p>
-              <p>
-                <label style={{ display: "block", marginBottom: 6, fontSize: 13 }}>Gmail app password</label><br />
-                {secrets.gmailAppPassword !== null ? (
-                  <span>
-                    <span style={{ color: "green" }}>{secrets.gmailAppPassword}</span>
-                    <button
-                      onClick={() => saveSecret("gmailAppPassword", "")}
-                      style={{ marginLeft: 8, background: "none", border: "none", color: "#64748b", cursor: "pointer" }}
-                      title="Clear"
-                    >
-                      ×
-                    </button>
-                  </span>
-                ) : (
-                  <>
-                    <input
-                      type="password"
-                      autocomplete="new-password"
-                      value=""
-                      onChange={(e) => setSecrets({ ...secrets, gmailAppPassword: e.target.value })}
-                      placeholder="Enter app password"
-                      style={{ padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
-                    />
-                    <button
-                      onClick={() => saveSecret("gmailAppPassword", secrets.gmailAppPassword || "")}
-                      style={{ marginLeft: 8, padding: 6, background: "#3b82f6", color: "#fff", border: "none", borderRadius: 4, cursor: "pointer" }}
-                      title="Save"
-                    >
-                      Save
-                    </button>
-                  </>
-                )}
-                {secrets.gmailAppPassword !== null && (
-                  <>
-                    <p style={{ marginTop: 6, marginBottom: 6, fontSize: 13 }}>
-                      <label style={{ display: "block", marginBottom: 4 }}>Confirm password to replace:</label>
-                      <input
-                        type="password"
-                        value={confirmPassword}
-                        onChange={(e) => setConfirmPassword(e.target.value)}
-                        placeholder="Admin password"
-                        style={{ padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
-                      />
-                    </p>
-                    <div style={{ display: "flex", gap: 8 }}>
+              {secretsLoading ? (
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "60vh" }}>
+                  <p style={{ color: "#64748b", fontSize: 13 }}>Loading Secrets &amp; Integrations…</p>
+                </div>
+              ) : (
+                <>
+                  <h2 style={{ fontSize: 18, fontWeight: 600, color: "#0f172a", marginBottom: 12 }}>Secrets &amp; Integrations</h2>
+                  <p style={{ fontSize: 12, color: "#64748b", marginBottom: 20 }}>
+                    Manage encrypted email accounts, AI providers, and their connection statuses. All credentials are encrypted at rest with Fernet.
+                  </p>
+
+                  {/* Dashboard Summary */}
+                  {dashboard && (
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 16, marginBottom: 30 }}>
+                      <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: 8, padding: 16 }}>
+                        <h3 style={{ margin: 0, fontSize: 12, textTransform: "uppercase", color: "#64748b", letterSpacing: "0.05em" }}>Email Accounts</h3>
+                        <p style={{ margin: 6, fontSize: 20, fontWeight: 700, color: "#0f172a" }}>{dashboard.emailAccounts.total}</p>
+                        <p style={{ margin: 2, fontSize: 12, color: "#64748b" }}>
+                          {dashboard.emailAccounts.working} working • {dashboard.emailAccounts.failing} failing • {dashboard.emailAccounts.untested} untested
+                        </p>
+                      </div>
+                      <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: 8, padding: 16 }}>
+                        <h3 style={{ margin: 0, fontSize: 12, textTransform: "uppercase", color: "#64748b", letterSpacing: "0.05em" }}>AI Providers</h3>
+                        <p style={{ margin: 6, fontSize: 20, fontWeight: 700, color: "#0f172a" }}>{dashboard.aiProviders.total}</p>
+                        <p style={{ margin: 2, fontSize: 12, color: "#64748b" }}>
+                          {dashboard.aiProviders.working} working • {dashboard.aiProviders.failing} failing • {dashboard.aiProviders.untested} untested
+                        </p>
+                      </div>
+                      {dashboard.missingConfigs.length > 0 && (
+                        <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: 8, padding: 16 }}>
+                          <h3 style={{ margin: 0, fontSize: 12, textTransform: "uppercase", color: "#dc2626", letterSpacing: "0.05em" }}>Missing Configuration</h3>
+                          <p style={{ margin: 6, fontSize: 13, color: "#dc2626" }}>{dashboard.missingConfigs.join(", ")} not configured</p>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Email Accounts Section */}
+                  <div style={{ marginBottom: 40 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+                      <h3 style={{ margin: 0, fontSize: 16, fontWeight: 600, color: "#0f172a" }}>Email Accounts</h3>
                       <button
-                        onClick={testImap}
-                        disabled={saving}
-                        style={{ marginRight: 8, padding: 6, background: "#3b82f6", color: "#fff", border: "none", borderRadius: 4, cursor: saving ? "not-allowed" : "pointer" }}
+                        onClick={() => { setShowAddAccount(true); setEditingAccount(null); setAccountForm({ name: "", email_address: "", imap_hostname: "imap.gmail.com", imap_port: 993, imap_security: "SSL", smtp_hostname: "smtp.gmail.com", smtp_port: 465, smtp_security: "SSL", app_password: "" }); }}
+                        style={{ padding: "6px 14px", background: "#3b82f6", color: "#fff", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 13 }}
                       >
-                        Test IMAP
-                      </button>
-                      <button
-                        onClick={testSmtp}
-                        disabled={saving}
-                        style={{ padding: 6, background: "#3b82f6", color: "#fff", border: "none", borderRadius: 4, cursor: saving ? "not-allowed" : "pointer" }}
-                      >
-                        Test SMTP
+                        Add Account
                       </button>
                     </div>
-                    {testResults.imap && (
-                      <p
-                        style={{
-                          marginTop: 6,
-                          color: testResults.imap.success ? "#16a34a" : "#dc2626",
-                          fontSize: 12,
-                        }}
-                      >
-                        IMAP: {testResults.imap.message}
-                      </p>
+                    {emailAccounts.length === 0 ? (
+                      <p style={{ color: "#64748b", fontSize: 13 }}>No email accounts configured.</p>
+                    ) : (
+                      <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: 8, overflow: "hidden" }}>
+                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                          <thead>
+                            <tr style={{ textAlign: "left", background: "#f1f5f9" }}>
+                              <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>Account</th>
+                              <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>IMAP</th>
+                              <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>SMTP</th>
+                              <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>Configuration</th>
+                              <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>Credentials</th>
+                              <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {emailAccounts.map((acc) => (
+                              <tr key={acc.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                                <td style={{ padding: 10, color: "#334155" }}>
+                                  <strong>{acc.name}</strong><br />
+                                  <span style={{ fontSize: 12, color: "#64748b" }}>{acc.email_address}</span>
+                                </td>
+                                <td style={{ padding: 10, color: "#334155" }}>{statusBadge(acc.imap_status)}</td>
+                                <td style={{ padding: 10, color: "#334155" }}>{statusBadge(acc.smtp_status)}</td>
+                                <td style={{ padding: 10, color: "#334155", fontSize: 12 }}>
+                                  {acc.imap_hostname}:{acc.imap_port} ({acc.imap_security})<br />
+                                  {acc.smtp_hostname}:{acc.smtp_port} ({acc.smtp_security})
+                                </td>
+                                <td style={{ padding: 10, color: "#334155", fontSize: 12 }}>
+                                  {acc.app_password_encrypted ? "● Configured" : "○ Not set"}
+                                </td>
+                                <td style={{ padding: 10, color: "#334155" }}>
+                                  <div style={{ display: "flex", gap: 4 }}>
+                                    <button
+                                      onClick={() => testAccountImap(acc.id)}
+                                      disabled={saving}
+                                      style={{ padding: "4px 8px", background: "#6b7280", color: "#fff", border: "none", borderRadius: 4, cursor: saving ? "not-allowed" : "pointer", fontSize: 11 }}
+                                      title="Test IMAP"
+                                    >
+                                      IMAP
+                                    </button>
+                                    <button
+                                      onClick={() => testAccountSmtp(acc.id)}
+                                      disabled={saving}
+                                      style={{ padding: "4px 8px", background: "#6b7280", color: "#fff", border: "none", borderRadius: 4, cursor: saving ? "not-allowed" : "pointer", fontSize: 11 }}
+                                      title="Test SMTP"
+                                    >
+                                      SMTP
+                                    </button>
+                                    <button
+                                      onClick={() => { setEditingAccount(acc); setAccountForm({ name: acc.name, email_address: acc.email_address, imap_hostname: acc.imap_hostname, imap_port: acc.imap_port, imap_security: acc.imap_security, smtp_hostname: acc.smtp_hostname, smtp_port: acc.smtp_port, smtp_security: acc.smtp_security, app_password: "" }); setShowAddAccount(true); }}
+                                      style={{ padding: "4px 8px", background: "#3b82f6", color: "#fff", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 11 }}
+                                      title="Edit"
+                                    >
+                                      Edit
+                                    </button>
+                                    <button
+                                      onClick={() => confirmDeleteAccount(acc.id)}
+                                      style={{ padding: "4px 8px", background: "#ef4444", color: "#fff", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 11 }}
+                                      title="Remove"
+                                    >
+                                      Remove
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
                     )}
-                    {testResults.smtp && (
-                      <p
-                        style={{
-                          marginTop: 6,
-                          color: testResults.smtp.success ? "#16a34a" : "#dc2626",
-                          fontSize: 12,
-                        }}
+                  </div>
+
+                  {/* AI Providers Section */}
+                  <div style={{ marginBottom: 40 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+                      <h3 style={{ margin: 0, fontSize: 16, fontWeight: 600, color: "#0f172a" }}>AI Providers</h3>
+                      <button
+                        onClick={() => { setShowAddProvider(true); setEditingProvider(null); setProviderForm({ name: "", provider: "ollama", model: "", api_endpoint: "", api_key: "" }); }}
+                        style={{ padding: "6px 14px", background: "#3b82f6", color: "#fff", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 13 }}
                       >
-                        SMTP: {testResults.smtp.message}
-                      </p>
+                        Add Provider
+                      </button>
+                    </div>
+                    {aiProviders.length === 0 ? (
+                      <p style={{ color: "#64748b", fontSize: 13 }}>No AI providers configured.</p>
+                    ) : (
+                      <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: 8, overflow: "hidden" }}>
+                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                          <thead>
+                            <tr style={{ textAlign: "left", background: "#f1f5f9" }}>
+                              <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>Provider</th>
+                              <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>Model</th>
+                              <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>API Key</th>
+                              <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>Connection</th>
+                              <th style={{ padding: 10, color: "#64748b", fontWeight: 600, fontSize: 11, textTransform: "uppercase" }}>Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {aiProviders.map((prov) => (
+                              <tr key={prov.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                                <td style={{ padding: 10, color: "#334155" }}>
+                                  <strong>{prov.name}</strong><br />
+                                  <span style={{ fontSize: 12, color: "#64748b" }}>{prov.provider}</span>
+                                </td>
+                                <td style={{ padding: 10, color: "#334155", fontSize: 12 }}>{prov.model || "—"}</td>
+                                <td style={{ padding: 10, color: "#334155", fontSize: 12 }}>
+                                  {prov.api_key_configured ? "● Configured" : "○ Not set"}
+                                </td>
+                                <td style={{ padding: 10, color: "#334155" }}>{statusBadge(prov.connection_status)}</td>
+                                <td style={{ padding: 10, color: "#334155" }}>
+                                  <div style={{ display: "flex", gap: 4 }}>
+                                    <button
+                                      onClick={() => testProviderConnection(prov.id)}
+                                      disabled={saving}
+                                      style={{ padding: "4px 8px", background: "#6b7280", color: "#fff", border: "none", borderRadius: 4, cursor: saving ? "not-allowed" : "pointer", fontSize: 11 }}
+                                      title="Test Connection"
+                                    >
+                                      Test
+                                    </button>
+                                    <button
+                                      onClick={() => { setEditingProvider(prov); setProviderForm({ name: prov.name, provider: prov.provider, model: prov.model || "", api_endpoint: prov.api_endpoint || "", api_key: "" }); setShowAddProvider(true); }}
+                                      style={{ padding: "4px 8px", background: "#3b82f6", color: "#fff", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 11 }}
+                                      title="Edit"
+                                    >
+                                      Edit
+                                    </button>
+                                    <button
+                                      onClick={() => confirmDeleteProvider(prov.id)}
+                                      style={{ padding: "4px 8px", background: "#ef4444", color: "#fff", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 11 }}
+                                      title="Remove"
+                                    >
+                                      Remove
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
                     )}
-                  </>
-                )}
-              </p>
-              <p>
-                <label style={{ display: "block", marginBottom: 6, fontSize: 13 }}>AI API key</label><br />
-                {secrets.aiApiKey !== null ? (
-                  <span>
-                    <span style={{ color: "green" }}>{secrets.aiApiKey}</span>
-                    <button
-                      onClick={() => saveSecret("aiApiKey", "")}
-                      style={{ marginLeft: 8, background: "none", border: "none", color: "#64748b", cursor: "pointer" }}
-                      title="Clear"
-                    >
-                      ×
-                    </button>
-                  </span>
-                ) : (
-                  <>
-                    <input
-                      type="password"
-                      value=""
-                      onChange={(e) => setSecrets({ ...secrets, aiApiKey: e.target.value })}
-                      placeholder="Enter API key"
-                      style={{ padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
-                    />
-                    <button
-                      onClick={() => saveSecret("aiApiKey", secrets.aiApiKey || "")}
-                      style={{ marginLeft: 8, padding: 6, background: "#3b82f6", color: "#fff", border: "none", borderRadius: 4, cursor: "pointer" }}
-                      title="Save"
-                    >
-                      Save
-                    </button>
-                  </>
-                )}
-                {secrets.aiApiKey !== null && (
-                  <p style={{ marginTop: 6, marginBottom: 6, fontSize: 13 }}>
-                    <label style={{ display: "block", marginBottom: 4 }}>Confirm password to replace:</label>
-                    <input
-                      type="password"
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="Admin password"
-                      style={{ padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
-                    />
-                  </p>
-                )}
-              </p>
-              {saving && <p style={{ fontSize: 12, color: "#64748b" }}>Saving secret&hellip;</p>}
+                  </div>
+
+                  {/* Add/Edit Email Account Modal */}
+                  {showAddAccount && (
+                    <div style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, background: "rgba(0,0,0,0.4)", zIndex: 50, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                      <div style={{ background: "#fff", borderRadius: 8, padding: 24, minWidth: 420, maxWidth: "90vw", maxHeight: "90vh", overflow: "auto" }}>
+                        <h3 style={{ margin: "0 0 16px 0", fontSize: 16, fontWeight: 600, color: "#0f172a" }}>{editingAccount ? "Edit Email Account" : "Add Email Account"}</h3>
+                        <form onSubmit={(e) => { e.preventDefault(); saveAccount(); }} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                          <div>
+                            <label style={{ display: "block", marginBottom: 4, fontSize: 12, fontWeight: 600, color: "#334155" }}>Account Name</label>
+                            <input
+                              type="text"
+                              value={accountForm.name}
+                              onChange={(e) => setAccountForm({ ...accountForm, name: e.target.value })}
+                              placeholder="e.g. Gmail"
+                              style={{ width: "100%", padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
+                              required
+                            />
+                          </div>
+                          <div>
+                            <label style={{ display: "block", marginBottom: 4, fontSize: 12, fontWeight: 600, color: "#334155" }}>Email Address</label>
+                            <input
+                              type="email"
+                              value={accountForm.email_address}
+                              onChange={(e) => setAccountForm({ ...accountForm, email_address: e.target.value })}
+                              placeholder="user@gmail.com"
+                              style={{ width: "100%", padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
+                              required
+                            />
+                          </div>
+                          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                            <div>
+                              <label style={{ display: "block", marginBottom: 4, fontSize: 12, fontWeight: 600, color: "#334155" }}>IMAP Host</label>
+                              <input
+                                type="text"
+                                value={accountForm.imap_hostname}
+                                onChange={(e) => setAccountForm({ ...accountForm, imap_hostname: e.target.value })}
+                                placeholder="imap.gmail.com"
+                                style={{ width: "100%", padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
+                                required
+                              />
+                            </div>
+                            <div>
+                              <label style={{ display: "block", marginBottom: 4, fontSize: 12, fontWeight: 600, color: "#334155" }}>IMAP Port</label>
+                              <input
+                                type="number"
+                                value={accountForm.imap_port}
+                                onChange={(e) => setAccountForm({ ...accountForm, imap_port: parseInt(e.target.value) || 993 })}
+                                placeholder="993"
+                                style={{ width: "100%", padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
+                                required
+                              />
+                            </div>
+                          </div>
+                          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                            <div>
+                              <label style={{ display: "block", marginBottom: 4, fontSize: 12, fontWeight: 600, color: "#334155" }}>SMTP Host</label>
+                              <input
+                                type="text"
+                                value={accountForm.smtp_hostname}
+                                onChange={(e) => setAccountForm({ ...accountForm, smtp_hostname: e.target.value })}
+                                placeholder="smtp.gmail.com"
+                                style={{ width: "100%", padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
+                                required
+                              />
+                            </div>
+                            <div>
+                              <label style={{ display: "block", marginBottom: 4, fontSize: 12, fontWeight: 600, color: "#334155" }}>SMTP Port</label>
+                              <input
+                                type="number"
+                                value={accountForm.smtp_port}
+                                onChange={(e) => setAccountForm({ ...accountForm, smtp_port: parseInt(e.target.value) || 465 })}
+                                placeholder="465"
+                                style={{ width: "100%", padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
+                                required
+                              />
+                            </div>
+                          </div>
+                          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                            <div>
+                              <label style={{ display: "block", marginBottom: 4, fontSize: 12, fontWeight: 600, color: "#334155" }}>IMAP Security</label>
+                              <select
+                                value={accountForm.imap_security}
+                                onChange={(e) => setAccountForm({ ...accountForm, imap_security: e.target.value })}
+                                style={{ width: "100%", padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
+                              >
+                                <option value="SSL">SSL</option>
+                                <option value="STARTTLS">STARTTLS</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label style={{ display: "block", marginBottom: 4, fontSize: 12, fontWeight: 600, color: "#334155" }}>SMTP Security</label>
+                              <select
+                                value={accountForm.smtp_security}
+                                onChange={(e) => setAccountForm({ ...accountForm, smtp_security: e.target.value })}
+                                style={{ width: "100%", padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
+                              >
+                                <option value="SSL">SSL</option>
+                                <option value="STARTTLS">STARTTLS</option>
+                              </select>
+                            </div>
+                          </div>
+                          <div>
+                            <label style={{ display: "block", marginBottom: 4, fontSize: 12, fontWeight: 600, color: "#334155" }}>App Password</label>
+                            <input
+                              type="password"
+                              value={accountForm.app_password}
+                              onChange={(e) => setAccountForm({ ...accountForm, app_password: e.target.value })}
+                              placeholder={editingAccount ? "Leave blank to keep existing" : "Enter app password"}
+                              style={{ width: "100%", padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
+                            />
+                            {editingAccount && <p style={{ margin: "2px 0 0 0", fontSize: 11, color: "#64748b" }}>Leave blank to keep existing credentials.</p>}
+                          </div>
+                          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 8 }}>
+                            <button
+                              type="button"
+                              onClick={() => { setShowAddAccount(false); setEditingAccount(null); }}
+                              style={{ padding: "6px 12px", background: "#6b7280", color: "#fff", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 13 }}
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={saving}
+                              style={{ padding: "6px 12px", background: "#3b82f6", color: "#fff", border: "none", borderRadius: 4, cursor: saving ? "not-allowed" : "pointer", fontSize: 13 }}
+                            >
+                              {saving ? "Saving…" : editingAccount ? "Update" : "Create"}
+                            </button>
+                          </div>
+                        </form>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Add/Edit AI Provider Modal */}
+                  {showAddProvider && (
+                    <div style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, background: "rgba(0,0,0,0.4)", zIndex: 50, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                      <div style={{ background: "#fff", borderRadius: 8, padding: 24, minWidth: 420, maxWidth: "90vw", maxHeight: "90vh", overflow: "auto" }}>
+                        <h3 style={{ margin: "0 0 16px 0", fontSize: 16, fontWeight: 600, color: "#0f172a" }}>{editingProvider ? "Edit AI Provider" : "Add AI Provider"}</h3>
+                        <form onSubmit={(e) => { e.preventDefault(); saveProvider(); }} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                          <div>
+                            <label style={{ display: "block", marginBottom: 4, fontSize: 12, fontWeight: 600, color: "#334155" }}>Provider Name</label>
+                            <input
+                              type="text"
+                              value={providerForm.name}
+                              onChange={(e) => setProviderForm({ ...providerForm, name: e.target.value })}
+                              placeholder="e.g. Ollama Local"
+                              style={{ width: "100%", padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
+                              required
+                            />
+                          </div>
+                          <div>
+                            <label style={{ display: "block", marginBottom: 4, fontSize: 12, fontWeight: 600, color: "#334155" }}>Provider Type</label>
+                            <select
+                              value={providerForm.provider}
+                              onChange={(e) => setProviderForm({ ...providerForm, provider: e.target.value })}
+                              style={{ width: "100%", padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
+                              required
+                            >
+                              <option value="ollama">Ollama</option>
+                              <option value="freellmapi">FreeLLMAPI</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label style={{ display: "block", marginBottom: 4, fontSize: 12, fontWeight: 600, color: "#334155" }}>Model</label>
+                            <input
+                              type="text"
+                              value={providerForm.model}
+                              onChange={(e) => setProviderForm({ ...providerForm, model: e.target.value })}
+                              placeholder="e.g. llama3.2"
+                              style={{ width: "100%", padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
+                            />
+                          </div>
+                          <div>
+                            <label style={{ display: "block", marginBottom: 4, fontSize: 12, fontWeight: 600, color: "#334155" }}>API Endpoint</label>
+                            <input
+                              type="text"
+                              value={providerForm.api_endpoint}
+                              onChange={(e) => setProviderForm({ ...providerForm, api_endpoint: e.target.value })}
+                              placeholder="e.g. http://localhost:11434"
+                              style={{ width: "100%", padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
+                            />
+                          </div>
+                          <div>
+                            <label style={{ display: "block", marginBottom: 4, fontSize: 12, fontWeight: 600, color: "#334155" }}>API Key</label>
+                            <input
+                              type="password"
+                              value={providerForm.api_key}
+                              onChange={(e) => setProviderForm({ ...providerForm, api_key: e.target.value })}
+                              placeholder={editingProvider ? "Leave blank to keep existing" : "Enter API key"}
+                              style={{ width: "100%", padding: 6, border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 13 }}
+                            />
+                            {editingProvider && <p style={{ margin: "2px 0 0 0", fontSize: 11, color: "#64748b" }}>Leave blank to keep existing credentials.</p>}
+                          </div>
+                          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 8 }}>
+                            <button
+                              type="button"
+                              onClick={() => { setShowAddProvider(false); setEditingProvider(null); }}
+                              style={{ padding: "6px 12px", background: "#6b7280", color: "#fff", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 13 }}
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={saving}
+                              style={{ padding: "6px 12px", background: "#3b82f6", color: "#fff", border: "none", borderRadius: 4, cursor: saving ? "not-allowed" : "pointer", fontSize: 13 }}
+                            >
+                              {saving ? "Saving…" : editingProvider ? "Update" : "Create"}
+                            </button>
+                          </div>
+                        </form>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Delete Account Confirmation */}
+                  {deletingAccountId !== null && (
+                    <div style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, background: "rgba(0,0,0,0.4)", zIndex: 50, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                      <div style={{ background: "#fff", borderRadius: 8, padding: 24, minWidth: 360 }}>
+                        <h3 style={{ margin: "0 0 12px 0", fontSize: 16, fontWeight: 600, color: "#0f172a" }}>Remove Email Account?</h3>
+                        <p style={{ margin: "0 0 20px 0", fontSize: 13, color: "#334155" }}>This action cannot be undone. The account and its credentials will be permanently deleted.</p>
+                        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                          <button
+                            onClick={cancelDeleteAccount}
+                            style={{ padding: "6px 12px", background: "#6b7280", color: "#fff", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 13 }}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            onClick={deleteAccountConfirmed}
+                            disabled={saving}
+                            style={{ padding: "6px 12px", background: "#ef4444", color: "#fff", border: "none", borderRadius: 4, cursor: saving ? "not-allowed" : "pointer", fontSize: 13 }}
+                          >
+                            {saving ? "Deleting…" : "Delete"}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Delete Provider Confirmation */}
+                  {deletingProviderId !== null && (
+                    <div style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, background: "rgba(0,0,0,0.4)", zIndex: 50, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                      <div style={{ background: "#fff", borderRadius: 8, padding: 24, minWidth: 360 }}>
+                        <h3 style={{ margin: "0 0 12px 0", fontSize: 16, fontWeight: 600, color: "#0f172a" }}>Remove AI Provider?</h3>
+                        <p style={{ margin: "0 0 20px 0", fontSize: 13, color: "#334155" }}>This action cannot be undone. The provider and its API key will be permanently deleted.</p>
+                        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                          <button
+                            onClick={cancelDeleteProvider}
+                            style={{ padding: "6px 12px", background: "#6b7280", color: "#fff", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 13 }}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            onClick={deleteProviderConfirmed}
+                            disabled={saving}
+                            style={{ padding: "6px 12px", background: "#ef4444", color: "#fff", border: "none", borderRadius: 4, cursor: saving ? "not-allowed" : "pointer", fontSize: 13 }}
+                          >
+                            {saving ? "Deleting…" : "Delete"}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
             </>
           ) :
           nav === "settings" ? (

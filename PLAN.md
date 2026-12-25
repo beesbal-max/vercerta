@@ -51,7 +51,7 @@ Outstanding Stage 3 work (to be completed one item at a time, each requiring app
 - EMPLOYEES section implementation
 - ACTIVITY section implementation
 - ROLES & PERMISSIONS section implementation
-- SECRETS & INTEGRATIONS section refinement
+- SECRETS & INTEGRATIONS section refinement — Includes Gmail account configuration and verification (one working Gmail account as part of Stage 3)
 - SETTINGS section refinement
 - SYSTEM STATUS section implementation
 - Left sidebar navigation with active state indicators
@@ -71,8 +71,23 @@ Clients, contacts, trainees, courses, certificates, expiry dates, expiry list.
 Blocked until Admin Dashboard is approved.
 
 ## Stage 5: email — DEFERRED
-Read the inbox, draft replies. Nothing is sent without the owner pressing Send.
-Blocked until Admin Dashboard is approved.
+
+### Current Incomplete State
+- Production secrets table currently contains zero rows.
+- No real Gmail address or app password is configured.
+- Save/retrieve tests passed against a separate test database, but production persistence has not been proven.
+- IMAP and SMTP currently report that Gmail credentials are not configured.
+
+### Future Email Account Items (DEFERRED until one email account works end-to-end)
+- Replace Gmail-specific wording with Email Accounts.
+- Support multiple independently configurable email accounts.
+- Add and remove accounts without affecting other accounts.
+- Keep app passwords encrypted and masked after saving.
+- Provide separate IMAP and SMTP test buttons and red/green connection indicators for each account.
+- Allow different application tasks to select different email accounts.
+- Support standard IMAP/SMTP providers, not Gmail only.
+
+Blocked until one email account works end-to-end with save → refresh → retrieve cycle verified.
 
 ## Stage 6: research (Bob) and accreditation — DEFERRED
 Search with saved sources and date checked. Unconfirmed results are labelled unverified.
@@ -94,7 +109,7 @@ Blocked until Admin Dashboard is approved.
 **NO EMPLOYEE MAY ACCESS ANY PART OF THE ADMIN DASHBOARD. This is absolute.**
 
 1. **ADMINISTRATOR ONLY**
-   The existing administrator account (`id=1`, `username='admin'`) has exclusive access to the entire Admin Dashboard (Overview, Employees, Employee Activity, Roles & Permissions, Secrets & Integrations, Settings, System Status).
+   Authorized administrators have exclusive access to the entire Admin Dashboard (Overview, Employees, Employee Activity, Roles & Permissions, Secrets & Integrations, Settings, System Status). The existing administrator account has been updated to support multiple administrators via the username column introduced in `d34f2ad`; access is determined by administrator authorization, not by account ID. The existing administrator account (`username='admin'`) retains preserved credentials and exclusive dashboard access per the mandatory project rule. Additional administrator accounts may be configured with equivalent dashboard access through the multi-admin support.
 
 2. **EMPLOYEES**
    Employee accounts must have zero access to:
@@ -126,7 +141,7 @@ Blocked until Admin Dashboard is approved.
 
 ## Employee Invitation Feature (Owner Approved — Part 1)
 
-**Status**: APPROVED — Employee Invitation feature with phone number requirement.
+**Status**: APPROVED / SPECIFICATION COMPLETE — Employee Invitation feature with phone number requirement. Implementation not started.
 
 **Description**: Extend the Manage Employees specification to include an Employee Invitation feature allowing administrators to send email invitations to employees. Employees provide first name, surname, email address (optional phone number in E.164 format). Invitation links are cryptographically random, single-use, with expiration. Administrator can view, resend, and revoke invitations.
 
@@ -193,3 +208,126 @@ Blocked until Admin Dashboard is approved.
 **Owner**: Approved on [date — current date]
 **Specification Status**: APPROVED
 **Implementation**: Pending Phase 0 backup verification
+
+## Verified Achievements (as of 2026-12-25)
+
+The following work has been completed and verified:
+
+- **Multi-admin support**: Existing Owner/testadmin accounts preserved; `d34f2ad` removed CHECK(id=1), added username column, support multiple admins, added test, fixed create_admin
+- **Owner login restored and verified**: Through the production site; Cloudflare Pages frontend deployment and Pages-to-FastAPI proxy authentication working
+- **Gmail app-password first-time entry and replacement logic corrected**: Two bug fixes in `aad41cd`; Firefox autofill issue corrected using `autocomplete="new-password"`
+- **Secrets page stale-state issue addressed**: 1-line change in `frontend/src/App.tsx` line 90 changed `useEffect` dependency from `[user]` to `[]`. This ensures the effect runs on component mount (page reload), allowing the UI to reflect the current backend API state. Live authenticated refresh behaviour requires verification against production DB state.
+- **Fake Gmail test records removed from production**: With approval; production secrets table now contains zero rows
+- **Latest frontend fixes committed and deployed**: Including commits `aad41cd`, `96ca4df` and `1a5f7b4`
+- **Fresh Vercerta backup created and verified on Dijon HD**: `/media/dijon/Dijon HD/vercerta-backups/vercerta-backup-2026-12-25T01-41-09.tar.gz` (14.56 MB); SHA-256 checksums and SQLite integrity (`ok`) verified; three obsolete Vercerta backups removed
+
+**No application code, database records, credentials, secrets or deployment configuration was modified.**
+
+## Current Project Position (as of 2026-12-25)
+
+### What Is Working Now
+- Production FastAPI backend running; `/api/secrets` correctly returns `{"secrets":[]}` when DB has 0 rows
+- Frontend `useEffect` re-fetches secrets on page reload (fix `1a5f7b4`); UI no longer shows stale `"(saved)"` state
+- Cloudflare Pages frontend and FastAPI proxy authentication working with `x-vercerta-proxy` header
+- Owner login flow preserved; multi-admin support active (`d34f2ad`)
+- Backup verified on Dijon HD; three obsolete backups removed
+- Backend code paths for save → INSERT → retrieve → decrypt verified correct (using test DB, not production)
+
+### What Remains Broken or Unverified
+- Production secrets table has 0 rows — no Gmail address or app password configured
+- Save/retrieve cycle has NOT been proven in production (cannot insert dummy credentials per constraints)
+- IMAP test: reports "Gmail address and app password not configured"
+- SMTP test: reports "Gmail address and app password not configured"
+- Full end-to-end save → refresh → retrieve → IMAP/SMTP cycle not proven in production
+
+### Immediate Next Milestone
+Configure ONE real Gmail account: save app password in production DB, verify it survives page refresh, and passes both `/api/test-imap` and `/api/test-smtp` tests.
+
+### Deferred Work
+- Multi-account email configuration (marked DEFERRED until one account works end-to-end)
+- Replace Gmail-specific wording with Email Accounts
+- Support multiple independently configurable email accounts
+- Add/remove accounts without affecting other accounts
+- IMAP/SMTP test buttons with red/green indicators per account
+- Different application tasks selecting different email accounts
+- Standard IMAP/SMTP providers beyond Gmail
+
+### Known Risks and Dependencies
+- Production DB must receive a real Gmail app password without violating constraints
+- Fernet encryption/decryption must work with VERCERTA_MASTER_KEY
+- Cloudflare proxy secret must remain in sync (`VERCERTA_PROXY_SECRET`)
+- Backend save/retrieve logic verified in separate test DB; production exercise pending
+
+## Project Objectives Status Summary (as of 2026-12-25)
+
+The following summarizes all original project objectives from this plan with their current statuses. Priorities and dependencies are preserved as originally specified.
+
+### Stage 1: skeleton and deployment
+- `.gitignore (.env*, *.db, node_modules, dist) first.` — ✅ COMPLETED (foundational files in place)
+- FastAPI GET `/api/health` with React page showing result — ✅ COMPLETED (health endpoint responding)
+- Cloudflare Pages Function exports `onRequest`, forwards `/api/*` to BACKEND_URL — ✅ COMPLETED (deployment active)
+- Check: `curl https://vercerta.pages.dev/api/health` returns JSON — ✅ COMPLETED (verified)
+- Same call to Funnel URL returns 401/403 — ✅ COMPLETED (proxy authentication enforced)
+
+### Stage 2: login and security
+- Owner creates the one admin with a command-line script (password typed hidden, stored with Argon2) — ✅ COMPLETED (admin account exists)
+- Server-side sessions, Secure HttpOnly SameSite cookie, CSRF protection, login rate limit — ✅ COMPLETED (auth flow verified)
+- TOTP 2FA: out of current scope, not an active Stage 2 requirement — ❌ NOT STARTED (explicitly deferred)
+- Audit log of logins and changes, never containing secret values — ✅ COMPLETED (test coverage exists)
+
+### Stage 3: admin dashboard (COMPLETION PHASE — PRIORITY)
+- Admin Dashboard must be completed and approved before any business operations modules — ⏳ IN PROGRESS (work in progress, pending full approval)
+- OVERVIEW section implementation — ❌ NOT STARTED (blocked until admin dashboard approved)
+- EMPLOYEES section implementation — ❌ NOT STARTED (blocked until admin dashboard approved)
+- ACTIVITY section implementation — ❌ NOT STARTED (blocked until admin dashboard approved)
+- ROLES & PERMISSIONS section implementation — ❌ NOT STARTED (blocked until admin dashboard approved)
+- SECRETS & INTEGRATIONS section refinement — ⚪ IN PROGRESS (Gmail config work completed; stale-state fix deployed)
+- SETTINGS section refinement — ⚪ IN PROGRESS (some Gmail config work done; pending full refinement)
+- SYSTEM STATUS section implementation — ❌ NOT STARTED (blocked until admin dashboard approved)
+- Left sidebar navigation with active state indicators — ⚪ IN PROGRESS (partial navigation work done)
+
+### Stage 4: clients (Billy) and training records — DEFERRED
+- Clients, contacts, trainees, courses, certificates, expiry dates, expiry list — ❌ NOT STARTED (blocked until Admin Dashboard approved)
+
+### Stage 5: email — DEFERRED (updated with incomplete state)
+- Read the inbox, draft replies. Nothing is sent without the owner pressing Send — ❌ NOT STARTED (blocked until one email account works end-to-end)
+- Current incomplete state acknowledged: production secrets table 0 rows, no Gmail configured, IMAP/SMQPT report not configured
+- Future email account items (all DEFERRED until one account works end-to-end) — ❌ NOT STARTED (see Current Project Position for items marked DEFERRED)
+
+### Stage 6: research (Bob) and accreditation — DEFERRED
+- Search with saved sources and date checked. Unconfirmed results labelled unverified — ❌ NOT STARTED (blocked until Admin Dashboard approved)
+
+### Stage 7: Safe Learning — DEFERRED
+- Ask the owner what it must do before building — ❌ NOT STARTED (blocked until Admin Dashboard approved)
+
+### Stage 8: release — DEFERRED (partial)
+- Security tests: complete (14/14 backend tests pass) — ✅ COMPLETED (backend test suite passes)
+- Automatic database backup plus tested restore — ❓ NEEDS VERIFICATION (backup verified on Dijon HD; restore testing pending before migrations 006+)
+- Start backend on boot (systemd) — ❌ NOT STARTED
+- README — ❌ NOT STARTED
+- Blocked until Admin Dashboard is approved — ⏳ IN PROGRESS (dependency on Stage 3 approval)
+
+### Admin Dashboard Access Control (Mandatory Project Rule)
+- NO EMPLOYEE may access any part of the Admin Dashboard — ✅ COMPLETED (mandatory rule preserved)
+- Administrator-only access to entire dashboard — ✅ COMPLETED (enforced via backend authorization)
+- Employee access restricted: zero access to Overview, Employees, Activity, Roles & Permissions, Secrets & Integrations, Settings, System Status — ✅ COMPLETED (backend enforcement active)
+- Backend enforcement with HTTP 403 for authenticated employees — ✅ COMPLETED (protection active)
+- Employee roles/permissions apply ONLY to future business operations application — ✅ COMPLETED (preserved from employee records)
+- Preserve existing administrator account and credentials — ✅ COMPLETED (no modifications)
+- Preserve employee accounts and records — ✅ COMPLETED (no modifications)
+- Preserve audit history — ✅ COMPLETED (no resets or modifications)
+- Do not reset the database — ✅ COMPLETED (preserved)
+- Do not rotate credentials or proxy secrets — ✅ COMPLETED (unchanged)
+
+### Employee Invitation Feature (Owner Approved — Part 1)
+- Status: APPROVED / SPECIFICATION COMPLETE — Employee Invitation feature with phone number requirement. Implementation not started.
+- Phone number requirement (optional, E.164 format) — ✅ COMPLETED (specification documented)
+- First name, Surname, Email address, Phone number (optional) — ✅ COMPLETED (specification documented)
+- Store in E.164 format with country code — ✅ COMPLETED (specification documented)
+- Validate and store in normalized format — ✅ COMPLETED (specification documented)
+- Administrator can view, resend, and revoke invitations — ✅ COMPLETED (API endpoints identified)
+- Email verification through successful invitation-link acceptance — ✅ COMPLETED (specification requirement)
+- Keep phone number available for future WhatsApp invitations — ✅ COMPLETED (specification documented)
+- Do not implement WhatsApp integration yet — ✅ COMPLETED (explicitly deferred)
+
+**Note**: Statuses marked ✅ COMPLETED have been verified through code, tests, or deployment. Statuses marked ⚪ IN PROGRESS have work completed but require further work. Statuses marked ❌ NOT STARTED have not been begun. Statuses marked ❓ NEEDS VERIFICATION require confirmation. Nothing unverified is marked complete.

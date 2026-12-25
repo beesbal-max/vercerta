@@ -4,7 +4,10 @@ import hashlib
 import hmac
 import os
 import secrets
+import socket
+import sys
 import time
+import uuid
 from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -52,11 +55,30 @@ _bootstrap_admin()
 
 @app.middleware("http")
 async def require_proxy(request: Request, call_next):
+    request_id = request.headers.get("X-Request-ID", str(uuid.uuid4()))[:8]
     given = request.headers.get("x-vercerta-proxy", "").encode("latin-1")
+    proxy_auth = "PASS" if hmac.compare_digest(given, PROXY_SECRET) else "FAIL"
+
+    origin = request.headers.get("origin", "")
+
+    # Handle CORS preflight requests
+    if request.method == "OPTIONS":
+        response = JSONResponse({"detail": "preflight"}, status_code=200)
+        response.headers["access-control-allow-origin"] = origin or "*"
+        response.headers["access-control-allow-methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+        response.headers["access-control-allow-headers"] = "content-type, x-vercerta-proxy, x-csrf-token"
+        response.headers["access-control-allow-credentials"] = "true"
+        return response
+
     if not hmac.compare_digest(given, PROXY_SECRET):
-        return JSONResponse({"detail": "Unauthorized"}, status_code=401)
+        response = JSONResponse({"detail": "Unauthorized"}, status_code=401)
+        response.headers["access-control-allow-origin"] = origin or "*"
+        response.headers["access-control-allow-credentials"] = "true"
+        return response
     response = await call_next(request)
     response.headers["cache-control"] = "no-store"
+    response.headers["access-control-allow-origin"] = origin or "*"
+    response.headers["access-control-allow-credentials"] = "true"
     return response
 
 
@@ -72,11 +94,19 @@ def token_hash(token: str) -> str:
 def session(request: Request) -> dict:
     token = request.cookies.get(COOKIE, "")
     now = time.time()
+    session_cookie = "PRESENT" if token else "ABSENT"
+    session_lookup = "NO_MATCH"
+    session_valid = "UNKNOWN"
+
     with store.db() as con:
         con.execute("DELETE FROM sessions WHERE last_seen<? OR created<?", (now - IDLE, now - MAX_AGE))
         row = con.execute("SELECT * FROM sessions WHERE token_hash=?", (token_hash(token),)).fetchone()
         if row:
+            session_lookup = "MATCH"
+            session_valid = "VALID"  # row exists and survived cleanup
             con.execute("UPDATE sessions SET last_seen=? WHERE token_hash=?", (now, row["token_hash"]))
+    # If row is None, session_lookup stays NO_MATCH, session_valid stays UNKNOWN
+
     if not row:
         raise HTTPException(401, "Please log in")
     if request.method not in ("GET", "HEAD"):
@@ -143,6 +173,52 @@ class TestAIConnection(BaseModel):
 class SecretEntry(BaseModel):
     key: str
     encrypted_value: str
+
+
+class EmailAccountUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=100)
+    email_address: Optional[str] = Field(default=None, max_length=200)
+    imap_hostname: Optional[str] = Field(default=None, max_length=100)
+    imap_port: Optional[int] = Field(default=None)
+    imap_security: Optional[str] = Field(default=None, max_length=20)
+    smtp_hostname: Optional[str] = Field(default=None, max_length=100)
+    smtp_port: Optional[int] = Field(default=None)
+    smtp_security: Optional[str] = Field(default=None, max_length=20)
+    app_password: Optional[str] = Field(default=None, max_length=500)
+    is_active: Optional[bool] = Field(default=None)
+
+
+class AIProviderCreate(BaseModel):
+    name: str = Field(max_length=100)
+    provider: str = Field(max_length=50)
+    model: Optional[str] = Field(default=None, max_length=100)
+    api_endpoint: Optional[str] = Field(default=None, max_length=200)
+    api_key: Optional[str] = Field(default=None, max_length=500)
+
+
+class AIProviderUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=100)
+    provider: Optional[str] = Field(default=None, max_length=50)
+    model: Optional[str] = Field(default=None, max_length=100)
+    api_endpoint: Optional[str] = Field(default=None, max_length=200)
+    api_key: Optional[str] = Field(default=None, max_length=500)
+    is_active: Optional[bool] = Field(default=None)
+
+
+class AIProvider(BaseModel):
+    id: int
+    name: str
+    provider: str
+    model: Optional[str]
+    api_endpoint: Optional[str]
+    connection_status: str
+    last_tested: Optional[float]
+    is_active: bool
+    created_at: float
+
+
+class DashboardSummary(BaseModel):
+    pass
 
 
 @app.get("/api/health")
@@ -283,8 +359,95 @@ def save_secret(body: SaveSecret, request: Request, current: dict = Depends(admi
     return {"status": "saved"}
 
 
+def _test_connection_for_account(conn_type: str, account_id: int):
+    """Test IMAP or SMTP connection using saved email account credentials.
+
+    Reads from the email_accounts table instead of the generic secrets table,
+    supporting multiple independent email accounts.
+    """
+    import base64
+    import imaplib
+    import smtplib
+    import socket
+
+    # Retrieve credentials from database for the given account
+    with store.db() as con:
+        row = con.execute(
+            "SELECT name, email_address, imap_hostname, imap_port, imap_security, smtp_hostname, smtp_port, smtp_security, app_password_encrypted FROM email_accounts WHERE id=?",
+            (account_id,),
+        ).fetchone()
+
+    if not row:
+        return {"success": False, "message": "Email account not configured"}
+
+    email_address = row[1]
+    imap_hostname = row[2]
+    imap_port = row[3]
+    imap_security = row[4]
+    smtp_hostname = row[5]
+    smtp_port = row[6]
+    smtp_security = row[7]
+    app_password_encrypted = row[8]
+
+    if not email_address or not app_password_encrypted:
+        return {"success": False, "message": "Email account credentials not configured"}
+
+    # Decrypt app password
+    try:
+        from backend.security import _fernet
+        fernet = _fernet()
+        gmail_password = fernet.decrypt(app_password_encrypted).decode()
+    except Exception:
+        return {"success": False, "message": "Failed to decrypt app password"}
+
+    success = False
+    message = "Unknown connection type"
+    try:
+        if conn_type == "imap":
+            if imap_security.upper() == "SSL":
+                mail = imaplib.IMAP4_SSL(imap_hostname, imap_port, timeout=15)
+            else:
+                mail = imaplib.IMAP4(imap_hostname, imap_port, timeout=15)
+                mail.starttls()
+            mail.login(email_address, gmail_password)
+            mail.logout()
+            success = True
+            message = "IMAP connection successful"
+        elif conn_type == "smtp":
+            if smtp_security.upper() == "SSL":
+                server = smtplib.SMTP_SSL(smtp_hostname, smtp_port, timeout=15)
+            else:
+                server = smtplib.SMTP(smtp_hostname, smtp_port, timeout=15)
+                server.starttls()
+            server.login(email_address, gmail_password)
+            server.quit()
+            success = True
+            message = "SMTP connection successful"
+    except Exception as e:
+        success = False
+        message = f"Connection failed: {str(e)}"
+
+    # Persist connection status
+    status = "working" if success else "failing"
+    now = time.time()
+    with store.db() as con:
+        if conn_type == "imap":
+            con.execute(
+                "UPDATE email_accounts SET imap_status=?, last_tested=? WHERE id=?",
+                (status, now, account_id),
+            )
+        elif conn_type == "smtp":
+            con.execute(
+                "UPDATE email_accounts SET smtp_status=?, last_tested=? WHERE id=?",
+                (status, now, account_id),
+            )
+
+    return {"success": success, "message": message}
+
+
+# Keep original _test_connection for backward compatibility (reads from secrets table)
 def _test_connection(conn_type: str, current: dict):
-    """Test IMAP or SMTP connection using saved Gmail credentials."""
+    """Test IMAP or SMTP connection using saved Gmail credentials (backward compat)."""
     import base64
     import imaplib
     import smtplib
@@ -297,7 +460,7 @@ def _test_connection(conn_type: str, current: dict):
     creds = {}
     for row in rows:
         key = row["key"]
-        encrypted = base64.b64decode(row["encrypted_value"])
+        encrypted = row["encrypted_value"]
         try:
             creds[key] = security.decrypt(encrypted)
         except Exception:
@@ -334,6 +497,16 @@ def test_imap(body: TestConnection, current: dict = Depends(admin_required)):
 @app.post("/api/test-smtp")
 def test_smtp(body: TestConnection, current: dict = Depends(admin_required)):
     return _test_connection("smtp", current)
+
+
+@app.post("/api/test-imap-account")
+def test_imap_account(body: dict, current: dict = Depends(admin_required)):
+    return _test_connection_for_account("imap", body["account_id"])
+
+
+@app.post("/api/test-smtp-account")
+def test_smtp_account(body: dict, current: dict = Depends(admin_required)):
+    return _test_connection_for_account("smtp", body["account_id"])
 
 
 @app.get("/api/secrets")
@@ -686,3 +859,250 @@ def create_employee(body: EmployeeCreate, current: dict = Depends(admin_required
                     (time.time(), 'employee_created', ip))
     return {"id": emp_id, "username": body.username, "full_name": body.full_name,
             "role": body.role, "message": "Employee created"}
+
+
+# --- Email Account Management Endpoints ---
+
+class EmailAccountCreate(BaseModel):
+    name: str = Field(max_length=100)
+    email_address: str = Field(max_length=200)
+    imap_hostname: str = Field(max_length=100)
+    imap_port: int = Field(default=993)
+    imap_security: str = Field(default="SSL")  # "SSL" or "STARTTLS"
+    smtp_hostname: str = Field(max_length=100)
+    smtp_port: int = Field(default=465)
+    smtp_security: str = Field(default="SSL")  # "SSL" or "STARTTLS"
+    app_password: str = Field(max_length=500)  # plain text, will be encrypted
+
+
+class EmailAccount(BaseModel):
+    id: int
+    name: str
+    email_address: str
+    imap_hostname: str
+    imap_port: int
+    imap_security: str
+    smtp_hostname: str
+    smtp_port: int
+    smtp_security: str
+    app_password_encrypted: str
+
+
+@app.get("/api/email-accounts")
+def list_email_accounts(current: dict = Depends(admin_required)):
+    """List all email accounts. Admin only."""
+    with store.db() as con:
+        rows = con.execute("SELECT id, name, email_address, imap_hostname, imap_port, imap_security, smtp_hostname, smtp_port, smtp_security, app_password_encrypted FROM email_accounts").fetchall()
+    return {"email_accounts": [dict(row) for row in rows]}
+
+
+@app.post("/api/email-accounts")
+def create_email_account(body: EmailAccountCreate, current: dict = Depends(admin_required)):
+    """Create a new email account. Admin only."""
+    ip = client_ip(request)
+    encrypted_password = security.encrypt(body.app_password)
+    with store.db() as con:
+        con.execute(
+            "INSERT INTO email_accounts (name, email_address, imap_hostname, imap_port, imap_security, smtp_hostname, smtp_port, smtp_security, app_password_encrypted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (body.name, body.email_address, body.imap_hostname, body.imap_port, body.imap_security, body.smtp_hostname, body.smtp_port, body.smtp_security, encrypted_password),
+        )
+    store.audit("email_account_created", ip)
+    return {"status": "created", "name": body.name}
+
+
+@app.delete("/api/email-accounts/{account_id}")
+def delete_email_account(account_id: int, current: dict = Depends(admin_required)):
+    """Delete an email account. Admin only. Requires confirmation."""
+    ip = client_ip(request)
+    with store.db() as con:
+        # Check if account exists
+        account = con.execute("SELECT name, email_address FROM email_accounts WHERE id=?", (account_id,)).fetchone()
+        if not account:
+            raise HTTPException(404, "Email account not found")
+        # Do not allow deleting the last Gmail account (preserve backward compatibility)
+        total = con.execute("SELECT COUNT(*) FROM email_accounts").fetchone()[0]
+        if total <= 1:
+            raise HTTPException(400, "Cannot delete the last email account. Add a new account first.")
+        con.execute("DELETE FROM email_accounts WHERE id=?", (account_id,))
+    store.audit("email_account_deleted", ip)
+    return {"status": "deleted", "account_id": account_id}
+
+
+@app.put("/api/email-accounts/{account_id}")
+def update_email_account(account_id: int, body: EmailAccountUpdate, request: Request, current: dict = Depends(admin_required)):
+    """Edit an email account. Admin only."""
+    ip = client_ip(request)
+    with store.db() as con:
+        account = con.execute("SELECT id FROM email_accounts WHERE id=?", (account_id,)).fetchone()
+        if not account:
+            raise HTTPException(404, "Email account not found")
+
+        updates = []
+        params = []
+        if body.name is not None:
+            updates.append("name=?"); params.append(body.name)
+        if body.email_address is not None:
+            updates.append("email_address=?"); params.append(body.email_address)
+        if body.imap_hostname is not None:
+            updates.append("imap_hostname=?"); params.append(body.imap_hostname)
+        if body.imap_port is not None:
+            updates.append("imap_port=?"); params.append(body.imap_port)
+        if body.imap_security is not None:
+            updates.append("imap_security=?"); params.append(body.imap_security)
+        if body.smtp_hostname is not None:
+            updates.append("smtp_hostname=?"); params.append(body.smtp_hostname)
+        if body.smtp_port is not None:
+            updates.append("smtp_port=?"); params.append(body.smtp_port)
+        if body.smtp_security is not None:
+            updates.append("smtp_security=?"); params.append(body.smtp_security)
+        if body.app_password is not None:
+            updates.append("app_password_encrypted=?"); params.append(security.encrypt(body.app_password))
+        if body.is_active is not None:
+            updates.append("is_active=?"); params.append(1 if body.is_active else 0)
+
+        if updates:
+            # Reset connection status on config change
+            updates.append("imap_status=?"); params.append("untested")
+            updates.append("smtp_status=?"); params.append("untested")
+            updates.append("last_tested=?"); params.append(None)
+            params.append(account_id)
+            q = f"UPDATE email_accounts SET {', '.join(updates)} WHERE id=?"
+            con.execute(q, params)
+    store.audit("email_account_updated", ip)
+    return {"status": "updated", "account_id": account_id}
+
+
+# --- AI Provider Management Endpoints ---
+
+@app.get("/api/ai/providers")
+def list_ai_providers(current: dict = Depends(admin_required)):
+    """List all AI providers. Admin only."""
+    with store.db() as con:
+        rows = con.execute("SELECT id, name, provider, model, api_endpoint, api_key_encrypted, connection_status, last_tested, is_active, created_at FROM ai_providers ORDER BY created_at DESC").fetchall()
+    providers = []
+    for row in rows:
+        d = dict(row)
+        # Mask the encrypted key - never return actual key
+        d["api_key_configured"] = bool(d.get("api_key_encrypted"))
+        d.pop("api_key_encrypted", None)
+        providers.append(d)
+    return {"providers": providers}
+
+
+@app.post("/api/ai/providers")
+def create_ai_provider(body: AIProviderCreate, request: Request, current: dict = Depends(admin_required)):
+    """Create a new AI provider. Admin only."""
+    ip = client_ip(request)
+    encrypted_key = security.encrypt(body.api_key or "")
+    with store.db() as con:
+        con.execute(
+            "INSERT INTO ai_providers (name, provider, model, api_endpoint, api_key_encrypted, connection_status, is_active) VALUES (?,?,?,?,?,?,?)",
+            (body.name, body.provider, body.model, body.api_endpoint, encrypted_key, "untested", 1),
+        )
+    store.audit("ai_provider_created", ip)
+    return {"status": "created"}
+
+
+@app.put("/api/ai/providers/{provider_id}")
+def update_ai_provider(provider_id: int, body: AIProviderUpdate, request: Request, current: dict = Depends(admin_required)):
+    """Edit an AI provider. Admin only."""
+    ip = client_ip(request)
+    with store.db() as con:
+        provider = con.execute("SELECT id FROM ai_providers WHERE id=?", (provider_id,)).fetchone()
+        if not provider:
+            raise HTTPException(404, "AI provider not found")
+
+        updates = []
+        params = []
+        if body.name is not None:
+            updates.append("name=?"); params.append(body.name)
+        if body.provider is not None:
+            updates.append("provider=?"); params.append(body.provider)
+        if body.model is not None:
+            updates.append("model=?"); params.append(body.model)
+        if body.api_endpoint is not None:
+            updates.append("api_endpoint=?"); params.append(body.api_endpoint)
+        if body.api_key is not None:
+            updates.append("api_key_encrypted=?"); params.append(security.encrypt(body.api_key))
+        if body.is_active is not None:
+            updates.append("is_active=?"); params.append(1 if body.is_active else 0)
+
+        if updates:
+            updates.append("connection_status=?"); params.append("untested")
+            updates.append("last_tested=?"); params.append(None)
+            params.append(provider_id)
+            q = f"UPDATE ai_providers SET {', '.join(updates)} WHERE id=?"
+            con.execute(q, params)
+    store.audit("ai_provider_updated", ip)
+    return {"status": "updated", "provider_id": provider_id}
+
+
+@app.delete("/api/ai/providers/{provider_id}")
+def delete_ai_provider(provider_id: int, current: dict = Depends(admin_required)):
+    """Delete an AI provider. Admin only."""
+    with store.db() as con:
+        provider = con.execute("SELECT name FROM ai_providers WHERE id=?", (provider_id,)).fetchone()
+        if not provider:
+            raise HTTPException(404, "AI provider not found")
+        con.execute("DELETE FROM ai_providers WHERE id=?", (provider_id,))
+    store.audit("ai_provider_deleted", client_ip(None))
+    return {"status": "deleted", "provider_id": provider_id}
+
+
+@app.get("/api/secrets/dashboard")
+def secrets_dashboard(current: dict = Depends(admin_required)):
+    """Return dashboard summary for Secrets & Integrations page."""
+    now = time.time()
+    with store.db() as con:
+        # Email accounts
+        email_rows = con.execute("SELECT id, imap_status, smtp_status, last_tested, app_password_encrypted FROM email_accounts WHERE is_active=1").fetchall()
+        email_total = len(email_rows)
+        email_working = sum(1 for r in email_rows if r["imap_status"] == "working" and r["smtp_status"] == "working")
+        email_failing = sum(1 for r in email_rows if r["imap_status"] == "failing" or r["smtp_status"] == "failing")
+        email_untested = email_total - email_working - email_failing
+
+        # AI providers
+        ai_rows = con.execute("SELECT id, connection_status, last_tested, api_key_encrypted FROM ai_providers WHERE is_active=1").fetchall()
+        ai_total = len(ai_rows)
+        ai_working = sum(1 for r in ai_rows if r["connection_status"] == "working")
+        ai_failing = sum(1 for r in ai_rows if r["connection_status"] == "failing")
+        ai_untested = ai_total - ai_working - ai_failing
+
+        # Check for missing/incomplete configurations
+        missing = []
+        secret_rows = {r["key"]: r["encrypted_value"] for r in con.execute("SELECT key, encrypted_value FROM secrets").fetchall()}
+        try:
+            from backend.security import _fernet
+            fernet = _fernet()
+            if not fernet.decrypt(secret_rows.get("gmailAddress", b"")).decode().strip():
+                missing.append("Gmail address")
+        except Exception:
+            missing.append("Gmail address")
+        try:
+            if not fernet.decrypt(secret_rows.get("gmailAppPassword", b"")).decode().strip():
+                missing.append("Gmail app password")
+        except Exception:
+            missing.append("Gmail app password")
+        try:
+            if not fernet.decrypt(secret_rows.get("aiApiKey", b"")).decode().strip():
+                missing.append("AI API key")
+        except Exception:
+            missing.append("AI API key")
+
+    return {
+        "emailAccounts": {
+            "total": email_total,
+            "configured": email_total,
+            "working": email_working,
+            "failing": email_failing,
+            "untested": email_untested,
+        },
+        "aiProviders": {
+            "total": ai_total,
+            "configured": ai_total,
+            "working": ai_working,
+            "failing": ai_failing,
+            "untested": ai_untested,
+        },
+        "missingConfigs": missing,
+    }

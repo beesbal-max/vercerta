@@ -12,7 +12,7 @@ def save(username: str, password: str):
         ).fetchone()
         if existing:
             # Username already exists - do not overwrite
-            store.audit("admin_save_skipped_username_exists")
+            store.audit("admin_save_skipped_username_exists", con=con)
             return
         # Insert new administrator account without specifying id
         # (auto-increment ensures unique id; preserves existing accounts)
@@ -20,7 +20,7 @@ def save(username: str, password: str):
             "INSERT INTO admin (username, password_hash) VALUES (?, ?)",
             (username, security.hasher.hash(password)),
         )
-        store.audit("admin_saved")
+        store.audit("admin_saved", con=con)
 
 
 def main():
