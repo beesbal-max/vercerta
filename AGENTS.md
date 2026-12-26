@@ -227,3 +227,60 @@ These rules are mandatory and govern the production Owner account specifically. 
    - Preserve audit history.
    - Do not reset the database.
    - Do not rotate credentials or proxy secrets.
+
+## 6. Development and completion
+
+### 1. Fixed architecture
+Browser (Firefox/Chromium)
+→ Cloudflare Pages (React + Pages Function)
+→ Tailscale Funnel
+→ Local FastAPI/Uvicorn (`127.0.0.1:8000`)
+→ Local SQLite database.
+These are separate environments.
+
+### 2. Cloudflare
+- Pages Function reads `VERCERTA_PROXY_SECRET` server-side.
+- It injects `x-vercerta-proxy` when forwarding requests.
+- Never expose proxy secrets to frontend JavaScript.
+- Never use `VITE_PROXY_SECRET`.
+- Never rotate or replace the existing proxy secret without explicit approval and proven mismatch.
+- Preserve existing Cloudflare routing.
+
+### 3. Frontend
+- Vite proxy is for local development only.
+- Never claim localhost testing proves production functionality.
+- Use browser automation to verify actual frontend changes.
+- Test actual interactions, API responses and persistence.
+
+### 4. Backend
+- FastAPI runs separately through Tailscale Funnel.
+- Backend environment variables and database paths belong to the FastAPI runtime.
+- Cloudflare Pages variables do not automatically configure FastAPI.
+- Preserve existing encryption, database and authentication architecture.
+
+### 5. Credentials and data
+- Never change existing credentials without explicit approval.
+- Never expose decrypted secrets.
+- Never reset the production database.
+- Use additive migrations.
+- Preserve the working Gmail configuration.
+
+### 6. Development and completion
+- Read relevant files only.
+- Make the smallest necessary changes.
+- Do not repeat investigations when evidence already exists.
+- Fix confirmed defects rather than repeatedly reporting them.
+- Never claim completion based only on a successful build or backend tests.
+- Verify frontend changes in the actual browser.
+- Distinguish local verification from production verification.
+
+### 7. Deployment
+- Cloudflare Pages deploys the frontend and Pages Function.
+- FastAPI deployment and restart are separate operations.
+- No production deployment, Git push or infrastructure changes without appropriate approval.
+
+## Completion
+1. Confirm the exact file path.
+2. Report which existing instructions were preserved.
+3. Confirm the new rules are present.
+4. Confirm OpenCode recognises the file for this Vercerta project.
