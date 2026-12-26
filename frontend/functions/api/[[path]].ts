@@ -41,7 +41,23 @@ const serveReactApp = (): Response => {
   );
 };
 
+// Read the Pages deployment branch from the runtime environment.
+// Only "main" branch should forward to the backend; all other branches
+// (including "development" previews) receive a 503 and are blocked.
+const DEPLOYMENT_BRANCH = env.CF_PAGES_BRANCH;
+
 export const onRequest = async ({ request, env }: any): Promise<Response> => {
+  // Fail closed when branch information is missing.
+  if (!DEPLOYMENT_BRANCH) {
+    return fail(503, "API disabled for preview deployments");
+  }
+
+  // Only allow API forwarding when the branch is exactly "main".
+  // All other branches (e.g. "development" preview) receive 503.
+  if (DEPLOYMENT_BRANCH !== "main") {
+    return fail(503, "API disabled for preview deployments");
+  }
+
   if (!env.BACKEND_URL) return fail(500, "Missing BACKEND_URL");
   if (!env.VERCERTA_PROXY_SECRET) return fail(500, "Missing VERCERTA_PROXY_SECRET");
 
