@@ -284,3 +284,56 @@ These are separate environments.
 2. Report which existing instructions were preserved.
 3. Confirm the new rules are present.
 4. Confirm OpenCode recognises the file for this Vercerta project.
+
+## 8. Permanent Architecture
+
+The verified, production-ready architecture for Vercerta:
+
+- **Cloudflare Pages** hosts the React frontend and Pages Functions.
+- **Cloudflare Pages Functions** (`[[path]].ts`) forward `/api/*` requests to the backend, injecting `x-vercerta-proxy` from `VERCERTA_PROXY_SECRET`.
+- **Tailscale Funnel** provides secure outbound-only networking from the local machine to Cloudflare Pages Functions, connecting to the local FastAPI backend without exposing ports.
+- **FastAPI/Uvicorn** (`127.0.0.1:8000`) serves the API with `require_proxy` middleware, validating the `x-vercerta-proxy` header. Uses the existing local SQLite database (`vercerta.db`).
+- **Local development** uses Vite dev server (port 5198) proxying `/api` to `localhost:8000` with the proxy secret header. React mounts to `#root`.
+- **GitHub `development`** branch feeds Cloudflare Pages preview deployments. Preview URLs are isolated from production data.
+- **GitHub `main`** remains the production branch. Production deployments originate from `main` only.
+
+These environments are separate: local development, Cloudflare previews (from `development`), and production (from `main`).
+
+## 9. Non-Negotiable Development Rules
+
+The following rules are mandatory for all future OpenCode sessions working on Vercerta. Read them before making any changes.
+
+### Architecture
+- Never redesign or replace the established architecture without explicit user approval.
+- Never introduce a standalone Cloudflare Workers application, D1 or a replacement backend.
+- Do not troubleshoot Wrangler unless a specific requirement demonstrates it is necessary.
+- Prefer GitHub-connected Cloudflare Pages builds and preview deployments.
+- Never point Cloudflare preview to `localhost`.
+- Never allow preview requests to write to the production database.
+- Use a separate test backend and database for preview, or disable preview writes until isolation is verified.
+
+### Workflow
+- Local changes must be tested before pushing.
+- Development changes go to `development`, not `main`.
+- Production deployment requires explicit user approval.
+- Never change, rotate, replace or expose existing credentials or secrets.
+- Never migrate, reset or overwrite existing databases without specific approval.
+- Preserve existing functionality and user changes.
+- Fix only proven problems with minimal changes.
+
+### Architecture Drift Prevention
+
+Before any future task that touches infrastructure, backend routing, databases, Git configuration or Cloudflare:
+
+1. Read the architecture section (Section 8).
+2. Inspect the existing implementation.
+3. Confirm the proposed change follows the established architecture.
+4. Stop and explain any genuine conflict instead of silently changing direction.
+
+Do not repeatedly ask the user to reconfirm decisions already documented.
+
+## 10. Completion
+1. Confirm the exact file path.
+2. Report which existing instructions were preserved.
+3. Confirm the new rules are present.
+4. Confirm OpenCode recognises the file for this Vercerta project.
