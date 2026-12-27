@@ -55,9 +55,9 @@ def test_login_cookie_audit_and_logout(admin):
     assert c.get("/api/audit").status_code == 200
     assert c.post("/api/logout").status_code == 403
     assert c.post("/api/logout", headers={"x-csrf-token": "wrong"}).status_code == 403
-    stolen = c.cookies.get(api.COOKIE)
+    stolen = c.cookies.get("__Host-vercerta_session")
     assert c.post("/api/logout", headers={"x-csrf-token": r.json()["csrf"]}).status_code == 200
-    c.cookies.set(api.COOKIE, stolen)
+    c.cookies.set("__Host-vercerta_session", stolen)
     assert c.get("/api/me").status_code == 401
 
 
@@ -383,10 +383,109 @@ def test_multi_admin_support(admin):
     with store.db() as con:
         con.execute("DELETE FROM admin WHERE username = ?", ("secondary_admin",))
         con.commit()
-    
+
     # Verify fixture admin is still the only admin
     with store.db() as con:
         count = con.execute("SELECT COUNT(*) FROM admin").fetchone()[0]
         assert count == 1, f"Expected 1 admin after cleanup, got {count}"
         fixture_admin = con.execute("SELECT * FROM admin WHERE id=1").fetchone()
         assert fixture_admin["username"] == "owner"
+
+
+def test_local_marker_produces_local_cookie(admin):
+    """Local runtime marker produces vercerta_session with lax settings."""
+    c = client()
+    headers = dict(HEADERS)
+    headers["x-vercerta-runtime"] = "local"
+    r = c.post("/api/login", json={"username": "owner", "password": PASSWORD}, headers=headers)
+    assert r.status_code == 200
+    cookie = r.headers["set-cookie"].lower()
+    assert "vercerta_session" in cookie
+    assert "__host-vercerta_session" not in cookie
+    assert "samesite=lax" in cookie
+    assert "secure" not in cookie
+    assert "httponly" in cookie
+
+
+def test_production_marker_produces_secure_host_cookie(admin):
+    """Production runtime marker produces __Host-vercerta_session with strict settings."""
+    c = client()
+    headers = dict(HEADERS)
+    headers["x-vercerta-runtime"] = "production"
+    r = c.post("/api/login", json={"username": "owner", "password": PASSWORD}, headers=headers)
+    assert r.status_code == 200
+    cookie = r.headers["set-cookie"].lower()
+    assert "__host-vercerta_session" in cookie
+    assert "secure" in cookie
+    assert "httponly" in cookie
+    assert "samesite=strict" in cookie
+
+
+def test_production_marker_works_with_local_url(admin):
+    """Production marker produces secure cookie even when request URL looks local."""
+    c = TestClient(api.app, base_url="http://127.0.0.1:8000", headers=HEADERS)
+    headers = dict(HEADERS)
+    headers["x-vercerta-runtime"] = "production"
+    r = c.post("/api/login", json={"username": "owner", "password": PASSWORD}, headers=headers)
+    assert r.status_code == 200
+    cookie = r.headers["set-cookie"].lower()
+    assert "__host-vercerta_session" in cookie
+    assert "secure" in cookie
+    assert "samesite=strict" in cookie
+
+
+def test_missing_marker_defaults_to_production_security(admin):
+    """Missing x-vercerta-runtime defaults to production-secure __Host- cookie."""
+    c = client()
+    r = c.post("/api/login", json={"username": "owner", "password": PASSWORD}, headers=HEADERS)
+    assert r.status_code == 200
+    cookie = r.headers["set-cookie"].lower()
+    assert "__host-vercerta_session" in cookie
+    assert "secure" in cookie
+    assert "httponly" in cookie
+    assert "samesite=strict" in cookie
+
+
+def test_invalid_marker_defaults_to_production_security(admin):
+    """Invalid x-vercerta-runtime defaults to production-secure __Host- cookie."""
+    c = client()
+    headers = dict(HEADERS)
+    headers["x-vercerta-runtime"] = "not-a-real-runtime"
+    r = c.post("/api/login", json={"username": "owner", "password": PASSWORD}, headers=headers)
+    assert r.status_code == 200
+    cookie = r.headers["set-cookie"].lower()
+    assert "__host-vercerta_session" in cookie
+    assert "secure" in cookie
+    assert "httponly" in cookie
+    assert "samesite=strict" in cookie
+
+
+def test_untrusted_client_cannot_forge_local_marker(admin):
+    """Without proxy secret, the runtime marker is ignored (401 before cookie)."""
+    c = TestClient(api.app)
+    # No proxy secret at all - request is rejected before runtime marker is trusted
+    headers = {"x-vercerta-runtime": "local"}
+    r = c.post("/api/login", json={"username": "owner", "password": PASSWORD}, headers=headers)
+    assert r.status_code == 401
+
+
+def test_login_and_logout_use_same_cookie(admin):
+    """Login sets and logout deletes the same cookie identity and attributes."""
+    c = client()
+    headers = dict(HEADERS)
+    headers["x-vercerta-runtime"] = "local"
+    r = c.post("/api/login", json={"username": "owner", "password": PASSWORD}, headers=headers)
+    assert r.status_code == 200
+    set_cookie = r.headers["set-cookie"].lower()
+    assert "vercerta_session" in set_cookie
+
+    csrf = r.json()["csrf"]
+    logout_headers = dict(HEADERS)
+    logout_headers["x-vercerta-runtime"] = "local"
+    logout_headers["x-csrf-token"] = csrf
+    r = c.post("/api/logout", headers=logout_headers)
+    assert r.status_code == 200
+    # Logout response should also delete the vercerta_session cookie
+    # (delete_cookie sets Set-Cookie with expired date)
+    delete_cookie = r.headers.get("set-cookie", "").lower()
+    assert "vercerta_session" in delete_cookie

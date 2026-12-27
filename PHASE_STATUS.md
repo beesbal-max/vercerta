@@ -1,6 +1,7 @@
 # Employee Invitations Feature — Phase Status Report
 
 **Date**: Thu Dec 24 2026  
+HISTORICAL SNAPSHOT — Records findings and system state at the time of writing. Do not use as current deployment or configuration instructions without re-verification.
 **Project**: Vercerta  
 **Status**: Implementation Complete — Awaiting Production Configuration
 

@@ -81,6 +81,7 @@ export const onRequest = async ({ request, env }: any): Promise<Response> => {
       if (value) headers.set(name, value);
     }
     headers.set("x-vercerta-proxy", env.VERCERTA_PROXY_SECRET);
+    headers.set("x-vercerta-runtime", "production");
     headers.set("x-vercerta-client-ip", request.headers.get("cf-connecting-ip") || "unknown");
 
     const hasBody = request.method !== "GET" && request.method !== "HEAD";

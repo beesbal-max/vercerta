@@ -1,6 +1,7 @@
 # VERCERTA — Stage 3 Gmail Integration Read-Only Verification Report
 
 **Investigation Date:** Fri Dec 25 2026
+HISTORICAL SNAPSHOT — Records findings and system state at the time of writing. Do not use as current deployment or configuration instructions without re-verification.
 **Time Limit:** 3 hours (investigation within constraint)
 **Scope:** Read-only — no modifications to files, database, credentials, or configuration
 

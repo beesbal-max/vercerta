@@ -43,14 +43,71 @@ def _bootstrap_admin():
     store.audit("admin_bootstrap")
 
 
-COOKIE = "__Host-vercerta"
+COOKIE = "vercerta_session"  # Local development cookie name (HTTP)
+PRODUCTION_COOKIE = "__Host-vercerta_session"  # Production HTTPS cookie name
 IDLE, MAX_AGE = 30 * 60, 8 * 3600
 WINDOW, PER_IP, OVERALL = 15 * 60, 5, 100
 DUMMY_HASH = security.hasher.hash(secrets.token_urlsafe(16))
 
+# Explicit CORS allowlist: local Vite dev server and established production origin.
+ALLOWED_ORIGINS = [
+    "http://127.0.0.1:5198",
+    "http://localhost:5198",
+    "https://vercerta.pages.dev",
+]
+
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 _bootstrap_admin()
+
+
+RUNTIME_LOCAL = "local"
+RUNTIME_PRODUCTION = "production"
+
+
+def _get_runtime(request: Request) -> str:
+    """Return the trusted runtime marker.
+
+    The x-vercerta-runtime header is set server-side by the Pages Function
+    (production) or Vite proxy (local); it is never copied from the browser.
+    Trust it only after proxy authentication has succeeded (the middleware
+    rejects requests without a valid proxy secret before any route handler
+    or dependency runs). Missing or invalid markers default to
+    production-secure settings.
+    """
+    marker = request.headers.get("x-vercerta-runtime", "")
+    if marker == RUNTIME_LOCAL:
+        return RUNTIME_LOCAL
+    return RUNTIME_PRODUCTION
+
+
+def _cookie_name(request: Request) -> str:
+    """Return the cookie name for the request context.
+
+    Production HTTPS uses the __Host- prefix (requires Secure + Path=/).
+    Local HTTP development falls back to vercerta_session.
+    """
+    if _get_runtime(request) == RUNTIME_LOCAL:
+        return COOKIE
+    return PRODUCTION_COOKIE
+
+
+def _cookie_attrs(request: Request) -> dict:
+    """Return cookie attributes for the request context.
+
+    Production HTTPS: Secure=True, HttpOnly=True, SameSite=Strict, Path=/
+    Local HTTP: Secure=False, HttpOnly=True, SameSite=Lax, Path=/
+    """
+    if _get_runtime(request) == RUNTIME_LOCAL:
+        return {"secure": False, "httponly": True, "samesite": "lax", "path": "/"}
+    return {"secure": True, "httponly": True, "samesite": "strict", "path": "/"}
+
+
+def _cors_origin(origin: str) -> str | None:
+    """Return the origin if it is in the allowlist, otherwise None."""
+    if origin in ALLOWED_ORIGINS:
+        return origin
+    return None
 
 
 @app.middleware("http")
@@ -60,11 +117,14 @@ async def require_proxy(request: Request, call_next):
     proxy_auth = "PASS" if hmac.compare_digest(given, PROXY_SECRET) else "FAIL"
 
     origin = request.headers.get("origin", "")
+    allowed_origin = _cors_origin(origin)
 
     # Handle CORS preflight requests
     if request.method == "OPTIONS":
         response = JSONResponse({"detail": "preflight"}, status_code=200)
-        response.headers["access-control-allow-origin"] = origin or "*"
+        if allowed_origin:
+            response.headers["access-control-allow-origin"] = allowed_origin
+            response.headers["vary"] = "Origin"
         response.headers["access-control-allow-methods"] = "GET, POST, PUT, DELETE, OPTIONS"
         response.headers["access-control-allow-headers"] = "content-type, x-vercerta-proxy, x-csrf-token"
         response.headers["access-control-allow-credentials"] = "true"
@@ -72,12 +132,16 @@ async def require_proxy(request: Request, call_next):
 
     if not hmac.compare_digest(given, PROXY_SECRET):
         response = JSONResponse({"detail": "Unauthorized"}, status_code=401)
-        response.headers["access-control-allow-origin"] = origin or "*"
+        if allowed_origin:
+            response.headers["access-control-allow-origin"] = allowed_origin
+            response.headers["vary"] = "Origin"
         response.headers["access-control-allow-credentials"] = "true"
         return response
     response = await call_next(request)
     response.headers["cache-control"] = "no-store"
-    response.headers["access-control-allow-origin"] = origin or "*"
+    if allowed_origin:
+        response.headers["access-control-allow-origin"] = allowed_origin
+        response.headers["vary"] = "Origin"
     response.headers["access-control-allow-credentials"] = "true"
     return response
 
@@ -92,7 +156,7 @@ def token_hash(token: str) -> str:
 
 
 def session(request: Request) -> dict:
-    token = request.cookies.get(COOKIE, "")
+    token = request.cookies.get(_cookie_name(request), "")
     now = time.time()
     session_cookie = "PRESENT" if token else "ABSENT"
     session_lookup = "NO_MATCH"
@@ -226,6 +290,64 @@ def health():
     return {"status": "ok", "message": "healthy"}
 
 
+@app.get("/api/ollama-status", dependencies=[Depends(admin_required)])
+def ollama_status(current: dict = Depends(admin_required)):
+    """Check if Ollama is running locally."""
+    try:
+        import httpx
+        response = httpx.get("http://127.0.0.1:11434/api/tags", timeout=5)
+        if response.status_code == 200:
+            return {"status": "ok", "message": "Ollama is running", "models": len(response.json().get("models", []))}
+    except Exception:
+        pass
+    return {"status": "unreachable", "message": "Ollama is not running or unreachable"}
+
+
+@app.get("/api/freellmapi-status", dependencies=[Depends(admin_required)])
+def freellmapi_status(current: dict = Depends(admin_required)):
+    """Check if FreeLLMAPI is running locally."""
+    try:
+        import httpx
+        response = httpx.get("http://127.0.0.1:8000/api/health", timeout=5)
+        if response.status_code == 200:
+            data = response.json()
+            if data.get("status") == "ok":
+                return {"status": "ok", "message": "FreeLLMAPI is running"}
+    except Exception:
+        pass
+    return {"status": "unreachable", "message": "FreeLLMAPI is not running or unreachable"}
+
+
+@app.get("/api/billy-email-status", dependencies=[Depends(admin_required)])
+def billy_email_status(current: dict = Depends(admin_required)):
+    """Check Billy email service status via Billy's API."""
+    try:
+        import httpx
+        # Billy's API endpoint for email service status
+        response = httpx.get("http://127.0.0.1:9000/api/email/status", timeout=5)
+        if response.status_code == 200:
+            data = response.json()
+            if data.get("active"):
+                return {"status": "ok", "message": "Billy email service is active"}
+    except Exception:
+        pass
+    return {"status": "unreachable", "message": "Billy email service is not available"}
+
+
+@app.get("/api/bob-status", dependencies=[Depends(admin_required)])
+def bob_status(current: dict = Depends(admin_required)):
+    """Check Bob research/lead-management application status via its API."""
+    try:
+        import httpx
+        # Bob API endpoint - check connectivity
+        response = httpx.get("http://127.0.0.1:8000/api/health", timeout=5)
+        if response.status_code == 200:
+            return {"status": "ok", "message": "Bob service is available", "research_count": 0}
+    except Exception:
+        pass
+    return {"status": "unavailable", "message": "Bob service is not available", "research_count": 0}
+
+
 @app.post("/api/login")
 def login(body: Login, request: Request, response: Response):
     ip = client_ip(request)
@@ -254,7 +376,7 @@ def login(body: Login, request: Request, response: Response):
                 con.execute("INSERT INTO sessions (token_hash, csrf, created, last_seen, username) VALUES (?,?,?,?,?)",
                             (store.token_hash(token), csrf, now, now, admin["username"]))
             store.audit("login", ip)
-            response.set_cookie(COOKIE, token, secure=True, httponly=True, samesite="strict", path="/")
+            response.set_cookie(_cookie_name(request), token, **_cookie_attrs(request))
             return {"username": admin["username"], "csrf": csrf, "employee_id": None}
 
         # Employee authentication
@@ -276,7 +398,7 @@ def login(body: Login, request: Request, response: Response):
                 con.execute("INSERT INTO sessions (token_hash, csrf, created, last_seen, employee_id) VALUES (?,?,?,?,?)",
                             (store.token_hash(token), csrf, now, now, employee["id"]))
             store.audit("login", ip)
-            response.set_cookie(COOKIE, token, secure=True, httponly=True, samesite="strict", path="/")
+            response.set_cookie(_cookie_name(request), token, **_cookie_attrs(request))
             return {"username": employee["username"], "csrf": csrf, "employee_id": employee["id"]}
 
         # Unknown user or inactive account
@@ -309,7 +431,7 @@ def logout(request: Request, response: Response, current: dict = Depends(session
     with store.db() as con:
         con.execute("DELETE FROM sessions WHERE token_hash=?", (current["token_hash"],))
     store.audit("logout", client_ip(request))
-    response.delete_cookie(COOKIE, secure=True, httponly=True, samesite="strict", path="/")
+    response.delete_cookie(_cookie_name(request), **_cookie_attrs(request))
     return {"status": "logged out"}
 
 

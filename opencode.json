@@ -1,15 +1,1 @@
-{
-  "$schema": "https://opencode.ai/config.json",
-  "permission": {
-    "external_directory": "deny",
-    "read": { "*": "allow", "*.env": "deny", "*.env.*": "deny" },
-    "bash": {
-      "*": "ask",
-      "git status*": "allow",
-      "git diff*": "allow",
-      "git push*": "ask",
-      "*wrangler*": "deny",
-      "*secrets.env*": "deny"
-    }
-  }
-}
+{"$schema": "https://opencode.ai/config.json", "permission": {"external_directory": "deny", "read": {"*": "allow", "*.env": "deny", "*.env.*": "deny"}, "bash": {"*": "ask", "git status*": "allow", "git diff*": "allow", "git push*": "ask", "*wrangler*": "deny", "*secrets.env*": "deny"}}, "agents": {"title": {"model": "opencode/deepseek-v4.1-flash-free"}, "summary": {"model": "opencode/hy4-flash-free"}, "compaction": {"model": "opencode/mimo-v2.6-flash-free"}}}
