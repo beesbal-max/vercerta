@@ -44,9 +44,8 @@ const serveReactApp = (): Response => {
 // Read the Pages deployment branch from the runtime environment.
 // Only "main" branch should forward to the backend; all other branches
 // (including "development" previews) receive a 503 and are blocked.
-const DEPLOYMENT_BRANCH = env.CF_PAGES_BRANCH;
-
 export const onRequest = async ({ request, env }: any): Promise<Response> => {
+  const DEPLOYMENT_BRANCH = env.CF_PAGES_BRANCH;
   // Fail closed when branch information is missing.
   if (!DEPLOYMENT_BRANCH) {
     return fail(503, "API disabled for preview deployments");
